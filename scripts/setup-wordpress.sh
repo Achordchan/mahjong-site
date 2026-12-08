@@ -111,5 +111,7 @@ wp option patch update wpseo company_or_person company 2>/dev/null || true
 wp option patch update wpseo company_name "$SITE_TITLE" 2>/dev/null || true
 wp option patch update wpseo_titles separator sc-pipe 2>/dev/null || true
 
+# Byline on guides: a team name, not the login name.
+wp user update "$WP_ADMIN_USER" --display_name="Tilegather Editorial Team" --nickname="Tilegather Editorial Team" --quiet || true
 wp rewrite flush
 echo "setup done"

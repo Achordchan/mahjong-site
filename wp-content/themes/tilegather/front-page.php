@@ -22,7 +22,7 @@ $cats = [
         </div>
       </div>
       <figure class="hero-media">
-        <img src="<?php echo esc_url($img . 'hero.webp'); ?>" width="1200" height="1000" alt="Four players around a table with a green mahjong mat, racks and tiles" fetchpriority="high" decoding="async">
+        <img src="<?php echo esc_url($img . 'hero.webp'); ?>" width="1500" height="1000" alt="A green mahjong mat on a wooden table with four racks and the wall built for play" fetchpriority="high" decoding="async">
       </figure>
     </div>
   </section>

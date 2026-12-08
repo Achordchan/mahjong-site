@@ -300,3 +300,14 @@ input:focus, select:focus, textarea:focus { border-color: var(--green); outline:
   .hero-cta .btn { width: 100%; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* Guide posts */
+.prose .key-takeaways { margin: 1.8em 0; padding: 1.3em 1.5em 1em; background: var(--green-soft); border-radius: var(--radius); border-left: 4px solid var(--green); }
+.prose .key-takeaways-title { font-family: var(--serif); font-size: 1.25rem; font-weight: 600; color: var(--green); margin: 0 0 .5em; }
+.prose .key-takeaways ul { margin-bottom: .2em; }
+.prose .table-wrap { overflow-x: auto; margin: 1.5em 0; -webkit-overflow-scrolling: touch; }
+.prose .table-wrap table { margin: 0; min-width: 520px; }
+.prose figure.blog-chart { margin: 2em 0; padding: 1.2em; background: #fff; border: 1px solid var(--line); border-radius: var(--radius); color: var(--ink); }
+.prose figure.blog-chart svg { display: block; width: 100%; height: auto; }
+.prose figure.blog-chart figcaption { font-size: .85rem; color: var(--ink-2); margin-top: .6em; text-align: center; }
+.prose h3 + p { margin-top: .4em; }
