@@ -35,7 +35,8 @@ opt date_format "F j, Y"
 opt permalink_structure "/guides/%postname%/"
 opt default_comment_status closed
 opt default_ping_status closed
-opt blog_public 1
+# Search visibility (blog_public) and the WooCommerce coming-soon page are launch decisions;
+# this script never changes them, so it is safe to re-run on the live server.
 opt uploads_use_yearmonth_folders 0
 opt thumbnail_size_w 400; opt thumbnail_size_h 400
 opt medium_size_w 800;   wp option update medium_size_h 800
@@ -64,7 +65,6 @@ opt woocommerce_enable_ajax_add_to_cart "yes"
 opt woocommerce_allow_tracking "no"
 opt woocommerce_show_marketplace_suggestions "no"
 opt woocommerce_analytics_enabled "yes"
-opt woocommerce_coming_soon "no"
 opt woocommerce_permalinks '{"product_base":"/product","category_base":"collections","tag_base":"product-tag","attribute_base":"","use_verbose_page_rules":false}' --format=json
 opt woocommerce_onboarding_profile '{"skipped":true}' --format=json
 opt woocommerce_task_list_hidden "yes"
