@@ -13,11 +13,12 @@
     "short_description": "<p>A quiet, cushioned 31.5 in square play surface with our own prints, a natural rubber back that grips the table and a stitched edge. Rolls up into the included drawstring carry bag.</p>",
     "description_file": "tg-mat-80.html",
     "image": "mockup-mat-citrus-grove.jpg",
-    "gallery": ["mockup-mat-blue-peony.jpg", "tg-mat-80-1688-07-clean.jpg", "tg-mat-80-1688-06.jpg"],
+    "gallery": ["mockup-mat-blue-peony.jpg", "mockup-mat-evergreen.jpg", "tg-mat-80-1688-07-clean.jpg", "tg-mat-80-1688-06.jpg"],
     "attribute": "Print",
     "variations": [
       {"option": "Citrus Grove", "sku": "TG-MAT-80-CG", "image": "mockup-mat-citrus-grove.jpg"},
-      {"option": "Blue Peony", "sku": "TG-MAT-80-BP", "image": "mockup-mat-blue-peony.jpg"}
+      {"option": "Blue Peony", "sku": "TG-MAT-80-BP", "image": "mockup-mat-blue-peony.jpg"},
+      {"option": "Evergreen", "sku": "TG-MAT-80-EG", "image": "mockup-mat-evergreen.jpg"}
     ]
   },
   {
