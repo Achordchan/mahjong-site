@@ -1,12 +1,12 @@
 # Deploying to the server
 
-Server: the owner's GreenCloud VPS (Ubuntu 22.04, SSH alias on the owner's Mac). It already runs other production
+Server: the owner's VPS (Ubuntu 22.04). It already runs other production
 sites behind the host nginx. Rules: add only, never modify existing sites or containers.
 
 ## First install
 
 0. The server has no GitHub access. Code is cloned on the owner's Mac and synced with
-   `rsync -az --delete --exclude .git --exclude .env --exclude backups ./ chordv-origin:/opt/tilegather/`.
+   `rsync -az --delete --exclude .git --exclude .env --exclude backups ./ <server-ssh-alias>:/opt/tilegather/`.
    The server's nginx is 1.18: use `listen 443 ssl http2;` (not the newer `http2 on;`).
 1. Put the code in `/opt/tilegather` and create `.env` (chmod 600) from `.env.example` with random passwords
    (`openssl rand -base64 24`). `SITE_URL=https://tilegather.com`, `BIND_PORT=38090`.
