@@ -70,3 +70,27 @@ remove_action('wp_head', 'wp_shortlink_wp_head');
 remove_action('wp_head', 'print_emoji_detection_script', 7);
 remove_action('wp_print_styles', 'print_emoji_styles');
 add_filter('xmlrpc_enabled', '__return_false');
+
+// Product category archives have no feeds (their short URLs would 404 on /feed/), so do not advertise them.
+add_action('wp', function () {
+    if (function_exists('is_product_category') && is_product_category()) {
+        remove_action('wp_head', 'feed_links_extra', 3);
+    }
+});
+
+// Do not list user accounts to anonymous visitors through the REST API (it exposes login slugs).
+add_filter('rest_endpoints', function ($endpoints) {
+    if (is_user_logged_in()) return $endpoints;
+    unset($endpoints['/wp/v2/users'], $endpoints['/wp/v2/users/(?P<id>[\\d]+)']);
+    return $endpoints;
+});
+
+// Cart, checkout and account pages are noindex; keep them out of the XML sitemap too.
+add_filter('wpseo_exclude_from_sitemap_by_post_ids', function ($ids) {
+    if (!function_exists('wc_get_page_id')) return $ids;
+    foreach (['cart', 'checkout', 'myaccount'] as $p) {
+        $id = wc_get_page_id($p);
+        if ($id > 0) $ids[] = $id;
+    }
+    return $ids;
+});

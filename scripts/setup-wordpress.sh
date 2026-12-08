@@ -120,8 +120,15 @@ wp option patch update wpseo_titles company_logo "$LOGO_URL" 2>/dev/null || wp o
 wp option patch update wpseo_titles company_logo_id "$LOGO_ID" 2>/dev/null || wp option patch insert wpseo_titles company_logo_id "$LOGO_ID"
 opt site_icon "$LOGO_ID"
 wp option patch update wpseo_titles separator sc-pipe 2>/dev/null || true
+# One-author site: no author archive (it would duplicate /guides/ and expose the login name),
+# and the single "Guides" category archive would duplicate /guides/ too.
+for k in disable-author noindex-author-wpseo noindex-tax-category; do
+  wp option patch update wpseo_titles "$k" true --format=json 2>/dev/null || wp option patch insert wpseo_titles "$k" true --format=json 2>/dev/null || true
+done
 
 # Byline on guides: the publisher name, not the login name.
-wp user update "$WP_ADMIN_USER" --display_name="Tilegather" --nickname="Tilegather" --quiet || true
+wp user update "$WP_ADMIN_USER" --display_name="Tilegather" --nickname="Tilegather" --user_nicename="tilegather" --quiet || true
 wp rewrite flush
+# Rebuild Yoast's indexables so URLs stored before the front page was set (e.g. /home/) are refreshed.
+wp yoast index --reindex --skip-confirmation >/dev/null 2>&1 || true
 echo "setup done"

@@ -35,6 +35,15 @@ foreach (glob('/content/pages/*.html') as $file) {
     wp_update_post(['ID' => $page->ID, 'post_content' => file_get_contents($file)]);
     WP_CLI::success("page /$slug/");
 }
+// Page SEO: /content/pages/meta.json maps a page slug (also home, guides, shop) to its Yoast title and description.
+$page_meta = json_decode((string) @file_get_contents('/content/pages/meta.json'), true) ?: [];
+foreach ($page_meta as $slug => $m) {
+    $page = get_page_by_path($slug);
+    if (!$page) { WP_CLI::warning("no page /$slug/ for meta"); continue; }
+    update_post_meta($page->ID, '_yoast_wpseo_title', $m['seo_title'] ?? '');
+    update_post_meta($page->ID, '_yoast_wpseo_metadesc', $m['meta_description'] ?? '');
+    wp_update_post(['ID' => $page->ID]); // re-save so Yoast refreshes its indexable
+}
 // Posts: /content/posts/<slug>.json (title, excerpt, seo_title, meta_description, category, image, image_alt, date)
 // plus <slug>.html (post body). Creates or updates the post with that slug and publishes it.
 kses_remove_filters(); // posts carry inline SVG charts; content comes from this repo only.
@@ -163,4 +172,12 @@ if (is_file($pfile) && function_exists('wc_get_product')) {
     }
 }
 delete_transient('tg_top_cat_slugs');
+// Image alt text: /content/products/image-alts.json maps a media file name to its alt text.
+$alts = json_decode((string) @file_get_contents('/content/products/image-alts.json'), true) ?: [];
+foreach ($alts as $file => $alt) {
+    $aid = tg_attachment_by_file($file);
+    if ($aid) update_post_meta($aid, '_wp_attachment_image_alt', $alt);
+    else WP_CLI::warning("alt: no media $file");
+}
+WP_CLI::success(count($alts) . ' image alts set');
 flush_rewrite_rules(false);

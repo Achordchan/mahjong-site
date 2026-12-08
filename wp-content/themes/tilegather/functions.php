@@ -18,7 +18,7 @@ add_action('after_setup_theme', function () {
         'single_image_width'    => 900,
         'product_grid'          => ['default_columns' => 3, 'default_rows' => 4, 'min_columns' => 2, 'max_columns' => 4],
     ]);
-    add_theme_support('wc-product-gallery-zoom');
+    // No hover zoom: it downloads every full-size gallery image up front. The lightbox still shows them.
     add_theme_support('wc-product-gallery-lightbox');
     add_theme_support('wc-product-gallery-slider');
     register_nav_menus([
@@ -92,3 +92,23 @@ add_filter('wpseo_schema_graph_pieces', function ($pieces) {
         return !($p instanceof \Yoast\WP\SEO\Generators\Schema\Author);
     }));
 }, 20);
+
+// New image sub-sizes are saved as WebP (originals stay as uploaded).
+add_filter('image_editor_output_format', function ($formats) {
+    $formats['image/jpeg'] = 'image/webp';
+    $formats['image/png']  = 'image/webp';
+    return $formats;
+});
+
+// Product cards show 2 across on phones and 3 to 4 on wider screens, so tell the browser
+// how wide they really are and it picks a 400-600px file instead of the original.
+add_filter('wp_get_attachment_image_attributes', function ($attr, $attachment, $size) {
+    if ($size === 'woocommerce_thumbnail' && !empty($attr['srcset'])) {
+        $attr['sizes'] = '(max-width: 760px) 50vw, (max-width: 1100px) 33vw, 380px';
+    }
+    return $attr;
+}, 10, 3);
+
+// Leave the 1600px originals out of srcset: the 900px WebP is sharp enough for the product gallery
+// on phones and desktops, and the originals (300-500 KB JPEGs) still open in the lightbox.
+add_filter('max_srcset_image_width', fn() => 1000);
