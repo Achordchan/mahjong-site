@@ -5,7 +5,10 @@ sites behind the host nginx. Rules: add only, never modify existing sites or con
 
 ## First install
 
-1. Clone to `/opt/tilegather` and create `.env` (chmod 600) from `.env.example` with random passwords
+0. The server has no GitHub access. Code is cloned on the owner's Mac and synced with
+   `rsync -az --delete --exclude .git --exclude .env --exclude backups ./ chordv-origin:/opt/tilegather/`.
+   The server's nginx is 1.18: use `listen 443 ssl http2;` (not the newer `http2 on;`).
+1. Put the code in `/opt/tilegather` and create `.env` (chmod 600) from `.env.example` with random passwords
    (`openssl rand -base64 24`). `SITE_URL=https://tilegather.com`, `BIND_PORT=38090`.
 2. `docker compose up -d`, then `docker compose --profile tools run --rm wpcli sh /scripts/setup-wordpress.sh`.
    Check: `curl -sI -H 'Host: tilegather.com' http://127.0.0.1:38090/` returns 200.
@@ -23,7 +26,7 @@ sites behind the host nginx. Rules: add only, never modify existing sites or con
 
 ## Updates
 
-`cd /opt/tilegather && git pull && docker compose up -d` (theme and mu-plugins are bind-mounted, so a pull is enough
+Sync from the Mac (step 0), then on the server `cd /opt/tilegather && docker compose up -d` (theme and mu-plugins are bind-mounted, so a pull is enough
 for PHP/CSS changes; PHP opcache picks them up within 60 s).
 
 ## Rollback

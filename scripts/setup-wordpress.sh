@@ -20,7 +20,7 @@ for p in woocommerce woocommerce-paypal-payments wordpress-seo redis-cache; do
   elif [ -f "/zips/$p.zip" ]; then
     wp plugin install "/zips/$p.zip" --activate
   else
-    wp plugin install "$p" --activate
+    wp plugin install "$p" --activate || { sleep 5; wp plugin install "$p" --activate; }
   fi
 done
 wp plugin delete akismet hello 2>/dev/null || true
