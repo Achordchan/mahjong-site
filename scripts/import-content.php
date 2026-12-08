@@ -26,5 +26,13 @@ foreach (glob("$dir/*.json") as $file) {
     }
     WP_CLI::success("{$d['slug']} (#$id)");
 }
+// Pages: /content/pages/<slug>.html replaces the content of the page with that slug.
+foreach (glob('/content/pages/*.html') as $file) {
+    $slug = basename($file, '.html');
+    $page = get_page_by_path($slug);
+    if (!$page) { WP_CLI::warning("no page /$slug/"); continue; }
+    wp_update_post(['ID' => $page->ID, 'post_content' => file_get_contents($file)]);
+    WP_CLI::success("page /$slug/");
+}
 delete_transient('tg_top_cat_slugs');
 flush_rewrite_rules(false);

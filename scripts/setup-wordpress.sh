@@ -79,8 +79,15 @@ if ! wp wc shipping_zone list --user=1 --field=name 2>/dev/null | grep -q "US & 
 fi
 
 # --- Pages ---
+# Remove WordPress/WooCommerce sample content first (sample post, sample page, draft privacy page, refund draft).
+for id in $(wp post list --post_type=post,page --post_status=any --name=hello-world --field=ID) \
+          $(wp post list --post_type=page --post_status=any --name=sample-page --field=ID) \
+          $(wp post list --post_type=page --post_status=draft --name=privacy-policy --field=ID) \
+          $(wp post list --post_type=page --post_status=draft --name=refund_returns --field=ID); do
+  wp post delete "$id" --force >/dev/null
+done
 mkpage() { # slug title [content]
-  id=$(wp post list --post_type=page --name="$1" --field=ID --format=ids)
+  id=$(wp post list --post_type=page --post_status=publish --name="$1" --field=ID --format=ids)
   if [ -z "$id" ]; then id=$(wp post create --post_type=page --post_status=publish --post_name="$1" --post_title="$2" --post_content="${3:-}" --porcelain); fi
   echo "$id"
 }
@@ -97,12 +104,12 @@ opt wp_page_for_privacy_policy "$PRIV_ID"
 TERMS_ID=$(mkpage terms "Terms of Service")
 opt woocommerce_terms_page_id "$TERMS_ID"
 wp wc tool run install_pages --user=1 >/dev/null 2>&1 || true
+for id in $(wp post list --post_type=page --post_status=draft --name=refund_returns --field=ID); do wp post delete "$id" --force >/dev/null; done
 
 # --- Yoast basics ---
 wp option patch update wpseo company_or_person company 2>/dev/null || true
 wp option patch update wpseo company_name "$SITE_TITLE" 2>/dev/null || true
 wp option patch update wpseo_titles separator sc-pipe 2>/dev/null || true
 
-wp post delete 1 2 3 --force 2>/dev/null || true
 wp rewrite flush
 echo "setup done"
