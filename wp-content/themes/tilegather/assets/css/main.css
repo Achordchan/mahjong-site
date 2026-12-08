@@ -178,6 +178,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--green); outline:
 .prose th, .prose td { text-align: left; padding: .7em .9em; border-bottom: 1px solid var(--line); }
 .prose th { background: var(--green-soft); font-weight: 600; }
 .term-content { max-width: 820px; margin: 3rem auto 4rem; padding-top: 2.5rem; border-top: 1px solid var(--line); }
+.term-content table { display: block; overflow-x: auto; -webkit-overflow-scrolling: touch; max-width: 100%; }
 
 /* WooCommerce: product grid */
 .wc-main { padding-bottom: 4rem; }
