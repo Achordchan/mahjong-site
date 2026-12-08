@@ -190,7 +190,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--green); outline:
 .woocommerce ul.products li.product { width: auto !important; margin: 0 !important; float: none !important; display: flex; flex-direction: column; background: #fff; border-radius: var(--radius); overflow: hidden; box-shadow: var(--shadow); padding: 0 0 1.2rem; }
 .woocommerce ul.products li.product a.woocommerce-LoopProduct-link { color: var(--ink); text-decoration: none; display: block; }
 .woocommerce ul.products li.product .card-media { margin-bottom: 1rem; }
-.woocommerce ul.products li.product .card-media img { margin: 0; }
+.woocommerce ul.products li.product .card-media img { margin: 0; height: 100%; object-fit: cover; }
 .woocommerce ul.products li.product .woocommerce-loop-product__title { font-family: var(--sans); font-size: 1.02rem; font-weight: 600; padding: 0 1.1rem; margin-bottom: .35rem; line-height: 1.35; }
 .woocommerce ul.products li.product .price { display: block; padding: 0 1.1rem; color: var(--ink); font-weight: 600; font-size: 1.02rem; margin-bottom: .9rem; }
 .woocommerce ul.products li.product .price del { color: var(--muted); font-weight: 400; margin-right: .3rem; }

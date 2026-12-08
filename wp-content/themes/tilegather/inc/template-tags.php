@@ -11,7 +11,7 @@ function tg_icon(string $name): string {
         'truck'  => '<path d="M3 6h11v9H3zM14 9h4l3 3v3h-7z"/><circle cx="7" cy="17.5" r="1.6"/><circle cx="17" cy="17.5" r="1.6"/>',
         'return' => '<path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/>',
         'shield' => '<path d="M12 3 5 6v6c0 4.2 3 7.6 7 9 4-1.4 7-4.8 7-9V6z"/><path d="m9 12 2 2 4-4"/>',
-        'tile'   => '<rect x="5" y="3" width="14" height="18" rx="2.5"/><path d="M9 8h6M9 12h6M9 16h3"/>',
+        'tile'   => '<rect x="5" y="3" width="14" height="18" rx="2.5"/><circle cx="12" cy="11.5" r="3.4"/><circle cx="12" cy="11.5" r="1" fill="currentColor"/>',
         'arrow'  => '<path d="M5 12h14M13 6l6 6-6 6"/>',
         'user'   => '<circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/>',
     ][$name] ?? '';

@@ -82,5 +82,85 @@ foreach (glob('/content/posts/*.json') as $file) {
     if (!empty($d['focus_keyword'])) update_post_meta($id, '_yoast_wpseo_focuskw', $d['focus_keyword']);
     WP_CLI::success("post /guides/$slug/ (#$id)");
 }
+// Products: /content/products/products.json (+ description HTML files). Matched by parent SKU, so re-running updates in place.
+// Images are looked up in the media library by file name; files in /content/products/img/ are uploaded if missing.
+function tg_attachment_by_file($file) {
+    global $wpdb;
+    $id = (int) $wpdb->get_var($wpdb->prepare(
+        "SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = '_wp_attached_file' AND (meta_value = %s OR meta_value LIKE %s) ORDER BY post_id DESC LIMIT 1",
+        $file, '%/' . $wpdb->esc_like($file)
+    ));
+    if ($id || !is_file("/content/products/img/$file")) return $id;
+    require_once ABSPATH . 'wp-admin/includes/image.php';
+    require_once ABSPATH . 'wp-admin/includes/file.php';
+    require_once ABSPATH . 'wp-admin/includes/media.php';
+    $tmp = wp_tempnam($file); copy("/content/products/img/$file", $tmp);
+    $id = media_handle_sideload(['name' => $file, 'tmp_name' => $tmp], 0);
+    return is_wp_error($id) ? 0 : (int) $id;
+}
+$pfile = '/content/products/products.json';
+if (is_file($pfile) && function_exists('wc_get_product')) {
+    foreach (json_decode(file_get_contents($pfile), true) as $d) {
+        $id = wc_get_product_id_by_sku($d['sku']);
+        $variable = !empty($d['variations']);
+        $product = $id ? wc_get_product($id) : ($variable ? new WC_Product_Variable() : new WC_Product_Simple());
+        $product->set_name($d['name']);
+        $product->set_slug($d['slug']);
+        $product->set_status('publish');
+        $product->set_catalog_visibility('visible');
+        $product->set_sku($d['sku']);
+        $product->set_menu_order((int) ($d['menu_order'] ?? 0));
+        $product->set_short_description($d['short_description']);
+        $product->set_description(file_get_contents('/content/products/' . $d['description_file']));
+        $product->set_weight($d['weight']);
+        [$l, $w, $h] = $d['dimensions'];
+        $product->set_length($l); $product->set_width($w); $product->set_height($h);
+        $product->set_reviews_allowed(true);
+        $cat = get_term_by('slug', $d['category'], 'product_cat');
+        if ($cat) $product->set_category_ids([$cat->term_id]);
+        $missing = [];
+        $img = tg_attachment_by_file($d['image']); if (!$img) $missing[] = $d['image'];
+        $product->set_image_id($img);
+        $gallery = [];
+        foreach ($d['gallery'] as $g) { $gid = tg_attachment_by_file($g); if ($gid) $gallery[] = $gid; else $missing[] = $g; }
+        $product->set_gallery_image_ids($gallery);
+        if (!$variable) { $product->set_regular_price($d['price']); $product->set_stock_status('instock'); }
+        else {
+            $attr = new WC_Product_Attribute();
+            $attr->set_name($d['attribute']);
+            $attr->set_options(array_column($d['variations'], 'option'));
+            $attr->set_visible(true);
+            $attr->set_variation(true);
+            $product->set_attributes([$attr]);
+            $product->set_default_attributes([sanitize_title($d['attribute']) => $d['variations'][0]['option']]);
+        }
+        $id = $product->save();
+        if ($variable) {
+            $keep = [];
+            foreach ($d['variations'] as $v) {
+                $vid = wc_get_product_id_by_sku($v['sku']);
+                $var = $vid ? wc_get_product($vid) : new WC_Product_Variation();
+                $var->set_parent_id($id);
+                $var->set_sku($v['sku']);
+                $var->set_attributes([sanitize_title($d['attribute']) => $v['option']]);
+                $var->set_regular_price($v['price'] ?? $d['price']);
+                $var->set_stock_status('instock');
+                $var->set_manage_stock(false);
+                $var->set_status('publish');
+                $vimg = tg_attachment_by_file($v['image']); if (!$vimg) $missing[] = $v['image'];
+                $var->set_image_id($vimg);
+                $keep[] = $var->save();
+            }
+            foreach (wc_get_product($id)->get_children() as $child) {
+                if (!in_array($child, $keep, true)) wp_delete_post($child, true);
+            }
+            WC_Product_Variable::sync($id);
+        }
+        update_post_meta($id, '_yoast_wpseo_title', $d['seo_title']);
+        update_post_meta($id, '_yoast_wpseo_metadesc', $d['meta_description']);
+        $note = $missing ? ' (missing images: ' . implode(', ', array_unique($missing)) . ')' : '';
+        WP_CLI::success("product {$d['sku']} (#$id)$note");
+    }
+}
 delete_transient('tg_top_cat_slugs');
 flush_rewrite_rules(false);

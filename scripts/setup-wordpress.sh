@@ -107,8 +107,18 @@ wp wc tool run install_pages --user=1 >/dev/null 2>&1 || true
 for id in $(wp post list --post_type=page --post_status=draft --name=refund_returns --field=ID); do wp post delete "$id" --force >/dev/null; done
 
 # --- Yoast basics ---
-wp option patch update wpseo company_or_person company 2>/dev/null || true
-wp option patch update wpseo company_name "$SITE_TITLE" 2>/dev/null || true
+# Organization (name + logo) is what Yoast needs to output Organization schema and a publisher.
+wp option patch update wpseo_titles company_or_person company 2>/dev/null || true
+wp option patch update wpseo_titles company_name "$SITE_TITLE" 2>/dev/null || true
+LOGO_ID=$(wp post list --post_type=attachment --meta_key=_tg_source --meta_value=logo-512.png --field=ID | head -n1)
+if [ -z "$LOGO_ID" ]; then
+  LOGO_ID=$(wp media import wp-content/themes/tilegather/assets/img/logo-512.png --title="Tilegather logo" --porcelain)
+  wp post meta update "$LOGO_ID" _tg_source logo-512.png >/dev/null
+fi
+LOGO_URL=$(wp eval "echo wp_get_attachment_url($LOGO_ID);")
+wp option patch update wpseo_titles company_logo "$LOGO_URL" 2>/dev/null || wp option patch insert wpseo_titles company_logo "$LOGO_URL"
+wp option patch update wpseo_titles company_logo_id "$LOGO_ID" 2>/dev/null || wp option patch insert wpseo_titles company_logo_id "$LOGO_ID"
+opt site_icon "$LOGO_ID"
 wp option patch update wpseo_titles separator sc-pipe 2>/dev/null || true
 
 # Byline on guides: a team name, not the login name.

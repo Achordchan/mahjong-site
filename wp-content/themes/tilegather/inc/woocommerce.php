@@ -73,3 +73,39 @@ add_filter('woocommerce_checkout_fields', function ($f) {
     if (isset($f['order']['order_comments'])) $f['order']['order_comments']['placeholder'] = 'Notes about your order (optional)';
     return $f;
 });
+
+/**
+ * Product structured data: brand, free shipping to the US and Canada with
+ * delivery times, and the 30-day return policy (see the Shipping & Returns page).
+ */
+add_filter('woocommerce_structured_data_product', function ($markup, $product) {
+    $markup['brand'] = ['@type' => 'Brand', 'name' => 'Tilegather'];
+    if (empty($markup['offers'])) return $markup;
+    $shipping = [];
+    foreach (['US', 'CA'] as $country) {
+        $shipping[] = [
+            '@type' => 'OfferShippingDetails',
+            'shippingRate' => ['@type' => 'MonetaryAmount', 'value' => 0, 'currency' => get_woocommerce_currency()],
+            'shippingDestination' => ['@type' => 'DefinedRegion', 'addressCountry' => $country],
+            'deliveryTime' => [
+                '@type' => 'ShippingDeliveryTime',
+                'handlingTime' => ['@type' => 'QuantitativeValue', 'minValue' => 1, 'maxValue' => 3, 'unitCode' => 'DAY'],
+                'transitTime' => ['@type' => 'QuantitativeValue', 'minValue' => 8, 'maxValue' => 15, 'unitCode' => 'DAY'],
+            ],
+        ];
+    }
+    $returns = [
+        '@type' => 'MerchantReturnPolicy',
+        'applicableCountry' => ['US', 'CA'],
+        'returnPolicyCategory' => 'https://schema.org/MerchantReturnFiniteReturnWindow',
+        'merchantReturnDays' => 30,
+        'returnMethod' => 'https://schema.org/ReturnByMail',
+        'returnFees' => 'https://schema.org/ReturnFeesCustomerResponsibility',
+    ];
+    foreach ($markup['offers'] as &$offer) {
+        $offer['shippingDetails'] = $shipping;
+        $offer['hasMerchantReturnPolicy'] = $returns;
+    }
+    unset($offer);
+    return $markup;
+}, 10, 2);

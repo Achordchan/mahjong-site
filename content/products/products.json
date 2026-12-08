@@ -1,0 +1,146 @@
+[
+  {
+    "sku": "TG-MAT-80",
+    "name": "Mahjong Mat, 31.5 in Square",
+    "slug": "mahjong-mat-31-5-inch",
+    "price": "49",
+    "category": "mahjong-mats",
+    "menu_order": 1,
+    "weight": "2.6",
+    "dimensions": ["32", "4", "4"],
+    "seo_title": "Mahjong Mat 31.5 in Square, Rubber Back | Tilegather",
+    "meta_description": "A 31.5 in square mahjong mat with a soft printed top, non-slip rubber back and stitched edge. Rolls into its carry bag. Free US and Canada shipping.",
+    "short_description": "<p>A quiet, cushioned 31.5 in square play surface with our own prints, a natural rubber back that grips the table and a stitched edge. Rolls up into the included drawstring carry bag.</p>",
+    "description_file": "tg-mat-80.html",
+    "image": "mockup-mat-citrus-grove.jpg",
+    "gallery": ["mockup-mat-blue-peony.jpg", "tg-mat-80-1688-07-clean.jpg", "tg-mat-80-1688-06.jpg"],
+    "attribute": "Print",
+    "variations": [
+      {"option": "Citrus Grove", "sku": "TG-MAT-80-CG", "image": "mockup-mat-citrus-grove.jpg"},
+      {"option": "Blue Peony", "sku": "TG-MAT-80-BP", "image": "mockup-mat-blue-peony.jpg"}
+    ]
+  },
+  {
+    "sku": "TG-RACK-4",
+    "name": "Two-in-One Mahjong Racks with Pushers, 17.5 in, Set of 4",
+    "slug": "mahjong-racks-with-pushers-set-of-4",
+    "price": "45",
+    "category": "mahjong-racks",
+    "menu_order": 2,
+    "weight": "1.8",
+    "dimensions": ["18", "5.8", "2.6"],
+    "seo_title": "Mahjong Racks with Pushers, 17.5 in, Set of 4 | Tilegather",
+    "meta_description": "Four 17.5 in two-in-one mahjong racks with built-in pusher arms, in pink, teal or clear, about 6 oz each. Free shipping to the US and Canada.",
+    "short_description": "<p>Four 17.5 in two-in-one racks: each holds your tiles and has a pusher arm that slides your wall toward the center. Choose pink, teal or clear.</p>",
+    "description_file": "tg-rack-4.html",
+    "image": "tg-rack-4-1688-03.jpg",
+    "gallery": ["tg-rack-4-1688-04.jpg", "tg-rack-4-1688-05.jpg"],
+    "attribute": "Color",
+    "variations": [
+      {"option": "Pink", "sku": "TG-RACK-4-PK", "image": "tg-rack-4-1688-03.jpg"},
+      {"option": "Teal", "sku": "TG-RACK-4-TL", "image": "tg-rack-4-1688-04.jpg"},
+      {"option": "Clear", "sku": "TG-RACK-4-CL", "image": "tg-rack-4-1688-05.jpg"}
+    ]
+  },
+  {
+    "sku": "TG-RACK-ACR",
+    "name": "Acrylic Tortoiseshell Mahjong Racks, 17.5 in, Set of 4",
+    "slug": "acrylic-tortoiseshell-mahjong-racks-set-of-4",
+    "price": "129",
+    "category": "mahjong-racks",
+    "menu_order": 3,
+    "weight": "3.4",
+    "dimensions": ["19", "6", "4"],
+    "seo_title": "Acrylic Tortoiseshell Mahjong Racks, Set of 4 | Tilegather",
+    "meta_description": "Four 17.5 in acrylic mahjong racks in amber tortoiseshell, green tortoiseshell or clear, with a scalloped edge and built-in magnets. Free shipping.",
+    "short_description": "<p>Four 17.5 in racks cut from solid acrylic with a scalloped top edge and built-in magnets. Choose amber tortoiseshell, green tortoiseshell or clear.</p>",
+    "description_file": "tg-rack-acr.html",
+    "image": "tg-rack-acr-1688-03-clean.jpg",
+    "gallery": ["tg-rack-acr-1688-01-clean.jpg"],
+    "attribute": "Color",
+    "variations": [
+      {"option": "Amber Tortoiseshell", "sku": "TG-RACK-ACR-AM", "image": "tg-rack-acr-1688-03-clean.jpg"},
+      {"option": "Green Tortoiseshell", "sku": "TG-RACK-ACR-GR", "image": "tg-rack-acr-1688-01-clean.jpg"},
+      {"option": "Clear", "sku": "TG-RACK-ACR-CL", "image": "tg-rack-acr-1688-01-clean.jpg"}
+    ]
+  },
+  {
+    "sku": "TG-BAG-SET",
+    "name": "Floral Mahjong Tote Bag Set, 3 Pieces",
+    "slug": "floral-mahjong-tote-bag-set",
+    "price": "46",
+    "category": "mahjong-bags",
+    "menu_order": 4,
+    "weight": "0.9",
+    "dimensions": ["13", "12", "2"],
+    "seo_title": "Floral Mahjong Tote Bag Set, 3 Pieces | Tilegather",
+    "meta_description": "A printed mahjong tote, zip tile pouch and long rack bag in one set, in garden floral or sage roses. Tiles and racks not included. Free shipping.",
+    "short_description": "<p>Three printed bags that carry a whole game: a roomy tote with rope handles, a zip pouch for tiles and a long bag for racks and pushers. Tiles and racks are not included.</p>",
+    "description_file": "tg-bag-set.html",
+    "image": "tg-bag-set-1688-01.jpg",
+    "gallery": ["tg-bag-set-1688-02.jpg", "tg-bag-set-1688-04.jpg", "tg-bag-set-1688-05.jpg"],
+    "attribute": "Print",
+    "variations": [
+      {"option": "Garden Floral", "sku": "TG-BAG-SET-FL", "image": "tg-bag-set-1688-01.jpg"},
+      {"option": "Sage Roses", "sku": "TG-BAG-SET-SG", "image": "tg-bag-set-1688-02.jpg"}
+    ]
+  },
+  {
+    "sku": "TG-BAG-DS",
+    "name": "Lined Drawstring Mahjong Rack Bag, Paisley",
+    "slug": "lined-drawstring-mahjong-rack-bag",
+    "price": "22",
+    "category": "mahjong-bags",
+    "menu_order": 5,
+    "weight": "0.3",
+    "dimensions": ["12", "7", "2"],
+    "seo_title": "Lined Drawstring Mahjong Rack Bag, Paisley | Tilegather",
+    "meta_description": "A 23.6 in lined drawstring bag sized for 17.5 in mahjong racks and pushers, in blue or purple paisley. Oxford cloth outside. Free US shipping.",
+    "short_description": "<p>A long drawstring bag sized for 17.5 in racks and pushers, with an Oxford cloth outer and a smooth polyester lining. Blue or purple paisley.</p>",
+    "description_file": "tg-bag-ds.html",
+    "image": "tg-bag-ds-1688-01.jpg",
+    "gallery": ["tg-bag-ds-1688-03.jpg", "tg-bag-ds-1688-05.jpg", "tg-bag-ds-1688-08.jpg", "tg-bag-ds-1688-04.jpg"],
+    "attribute": "Print",
+    "variations": [
+      {"option": "Blue Paisley", "sku": "TG-BAG-DS-BL", "image": "tg-bag-ds-1688-01.jpg"},
+      {"option": "Purple Paisley", "sku": "TG-BAG-DS-PU", "image": "tg-bag-ds-1688-05.jpg"}
+    ]
+  },
+  {
+    "sku": "TG-SLEEVE-2",
+    "name": "Clear Mahjong Card Sleeves, Set of 2",
+    "slug": "clear-mahjong-card-sleeves-set-of-2",
+    "price": "12",
+    "category": "mahjong-accessories",
+    "menu_order": 6,
+    "weight": "0.15",
+    "dimensions": ["7", "6", "0.4"],
+    "seo_title": "Clear Mahjong Card Sleeves, Set of 2 | Tilegather",
+    "meta_description": "Two clear tri-fold PVC sleeves that keep your yearly mahjong hand card clean and flat. 6.3 x 5.1 in folded. Free shipping to the US and Canada.",
+    "short_description": "<p>Two clear tri-fold sleeves that keep your yearly hand card clean, flat and readable through a season of games. Card not included.</p>",
+    "description_file": "tg-sleeve-2.html",
+    "image": "tg-sleeve-2-1688-01.jpg",
+    "gallery": []
+  },
+  {
+    "sku": "TG-GIFT",
+    "name": "Mahj Night Gift Set: Mat, Rack Bag and Card Sleeves",
+    "slug": "mahjong-gift-set-mat-bag-sleeves",
+    "price": "69",
+    "category": "mahjong-gifts",
+    "menu_order": 7,
+    "weight": "3.0",
+    "dimensions": ["32", "5", "5"],
+    "seo_title": "Mahjong Gift Set: Mat, Rack Bag, Card Sleeves | Tilegather",
+    "meta_description": "Our 31.5 in mahjong mat, a lined paisley rack bag and two clear card sleeves in one gift set. Choose the mat print. Free US and Canada shipping.",
+    "short_description": "<p>Everything a mahj player reaches for each week: our 31.5 in mat in the print you choose, a lined blue paisley rack bag and two clear card sleeves. $14 less than buying them separately.</p>",
+    "description_file": "tg-gift.html",
+    "image": "tg-gift-set-citrus-grove.jpg",
+    "gallery": ["tg-gift-set-blue-peony.jpg", "tg-bag-ds-1688-01.jpg", "tg-sleeve-2-1688-01.jpg"],
+    "attribute": "Mat print",
+    "variations": [
+      {"option": "Citrus Grove", "sku": "TG-GIFT-CG", "image": "tg-gift-set-citrus-grove.jpg"},
+      {"option": "Blue Peony", "sku": "TG-GIFT-BP", "image": "tg-gift-set-blue-peony.jpg"}
+    ]
+  }
+]

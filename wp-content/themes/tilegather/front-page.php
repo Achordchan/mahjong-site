@@ -3,7 +3,7 @@ get_header();
 $img = get_template_directory_uri() . '/assets/img/';
 $cats = [
     ['mahjong-mats', 'Mahjong Mats', 'Quiet, cushioned play surfaces sized for a four-player table.', 'cat-mats.webp'],
-    ['mahjong-bags', 'Tile Bags', 'Padded bags that keep a full set and racks together.', 'cat-bags.webp'],
+    ['mahjong-bags', 'Mahjong Bags', 'Tote sets and lined rack bags that carry the whole game.', 'cat-bags.webp'],
     ['mahjong-racks', 'Racks & Pushers', 'Sturdy two-in-one racks that build and push your wall.', 'cat-racks.webp'],
     ['mahjong-gifts', 'Gifts', 'Ready-to-give sets for the mahj player in your life.', 'cat-gifts.webp'],
 ];
@@ -15,7 +15,7 @@ $cats = [
       <div class="hero-copy">
         <p class="eyebrow">American mahjong accessories</p>
         <h1 class="hero-title">Set the table for <em>mahj night</em></h1>
-        <p class="hero-lede">Soft, quiet mats, padded tile bags and two-in-one racks, designed for the American game and shipped free to the US and Canada with duties included.</p>
+        <p class="hero-lede">Soft, quiet mats, two-in-one racks and printed bags, designed for the American game and shipped free to the US and Canada with duties included.</p>
         <div class="hero-cta">
           <a class="btn btn--lg" href="<?php echo esc_url(home_url('/mahjong-mats/')); ?>">Shop mahjong mats</a>
           <a class="btn btn--ghost btn--lg" href="<?php echo esc_url(home_url('/guides/')); ?>">New to mahjong? Start here</a>
@@ -80,7 +80,7 @@ $cats = [
         <p class="eyebrow">Made for the American game</p>
         <h2 class="section-title">Quieter tiles, faster walls, a table that looks the part</h2>
         <p>American mahjong is played with 152 tiles, four racks and a lot of shuffling. Our mats are sized to cover a standard card table, with a soft top that softens the clatter and a non-slip base that keeps the wall where you built it.</p>
-        <p>Two-in-one racks hold your hand and your wall, and the pusher arm slides the wall to the center without lifting a tile. Padded bags keep a full set and its racks together between games.</p>
+        <p>Two-in-one racks hold your hand and your wall, and the pusher arm slides the wall to the center without lifting a tile. Tote sets and lined rack bags keep everything together between games.</p>
         <a class="btn" href="<?php echo esc_url(home_url('/mahjong-racks/')); ?>">See racks &amp; pushers</a>
       </div>
     </div>
@@ -106,7 +106,7 @@ $cats = [
         <details><summary>How long does shipping take?</summary><p>Orders ship within 1–3 business days and usually arrive in 8–15 business days in the US and Canada. You'll get a tracking number by email as soon as your order ships.</p></details>
         <details><summary>Will I pay customs or import fees?</summary><p>No. Duties and import fees are included in the price, and shipping is free to the US and Canada.</p></details>
         <details><summary>What size mat do I need?</summary><p>Most card tables are 34 to 36 inches square. A mat of about 31 inches (80 cm) square covers the playing area and leaves the table edge free for racks.</p></details>
-        <details><summary>Do your racks fit American mahjong tiles?</summary><p>Yes. Our racks are made for standard American tiles and are long enough for a 19-stack wall, with a pusher arm built in.</p></details>
+        <details><summary>Do your racks fit American mahjong tiles?</summary><p>Yes. Our racks are 17.5 inches long, the standard length for a 19-stack wall of American tiles. The two-in-one sets also have a pusher arm built in.</p></details>
         <details><summary>Can I return something?</summary><p>Yes, within 30 days of delivery. See our <a href="<?php echo esc_url(home_url('/shipping-returns/')); ?>">shipping &amp; returns policy</a> for details.</p></details>
       </div>
     </div>

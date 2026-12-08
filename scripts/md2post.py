@@ -24,7 +24,7 @@ for line in m.group(1).splitlines():
     fm[k.strip()] = json.loads(v) if v.startswith(('"', '[')) else v
 body_md = text[m.end():]
 
-html = markdown.markdown(body_md, extensions=['tables', 'attr_list'], output_format='html')
+html = markdown.markdown(body_md, extensions=['tables', 'attr_list', 'toc'], output_format='html')
 # Key Takeaways blockquote -> styled aside.
 html = re.sub(r'<blockquote>\s*<p><strong>Key Takeaways</strong></p>(.*?)</blockquote>',
               r'<aside class="key-takeaways"><p class="key-takeaways-title">Key takeaways</p>\1</aside>', html, flags=re.S)

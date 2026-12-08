@@ -50,6 +50,10 @@ add_action('wp_head', function () {
         printf('<link rel="preload" href="%s" as="font" type="font/woff2" crossorigin>' . "\n", esc_url($uri . $f));
     }
     echo '<meta name="theme-color" content="#1f4d3f">' . "\n";
+    if (!has_site_icon()) {
+        echo '<link rel="icon" href="' . esc_url(get_template_directory_uri() . '/assets/img/logo-512.png') . '" sizes="512x512">' . "\n";
+        echo '<link rel="apple-touch-icon" href="' . esc_url(get_template_directory_uri() . '/assets/img/logo-512.png') . '">' . "\n";
+    }
 }, 1);
 
 add_filter('excerpt_length', fn() => 26);
@@ -70,3 +74,21 @@ function tg_fallback_menu(): void {
     }
     echo '</ul>';
 }
+
+/**
+ * Schema: guides are written by the Tilegather team, so the Article author is
+ * the Organization, not a WordPress user Person.
+ */
+add_filter('wpseo_schema_article', function ($data) {
+    $data['author'] = ['@id' => home_url('/#organization')];
+    return $data;
+});
+add_filter('wpseo_schema_webpage', function ($data) {
+    unset($data['author']);
+    return $data;
+});
+add_filter('wpseo_schema_graph_pieces', function ($pieces) {
+    return array_values(array_filter($pieces, function ($p) {
+        return !($p instanceof \Yoast\WP\SEO\Generators\Schema\Author);
+    }));
+}, 20);
