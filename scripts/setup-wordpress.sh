@@ -1,0 +1,108 @@
+#!/bin/sh
+# First-time WordPress + WooCommerce setup for Tilegather. Idempotent: safe to re-run.
+# Run: docker compose --profile tools run --rm wpcli sh /scripts/setup-wordpress.sh
+# Needs env from .env (passed by docker compose): SITE_URL SITE_TITLE SITE_TAGLINE WP_ADMIN_*.
+set -eu
+cd /var/www/html
+# Option update that does not abort when the value is unchanged.
+opt() { wp option update "$@" >/dev/null 2>&1 || wp option get "$1" >/dev/null 2>&1 || echo "WARN: could not set $1"; }
+
+if ! wp core is-installed 2>/dev/null; then
+  wp core install --url="$SITE_URL" --title="$SITE_TITLE" \
+    --admin_user="$WP_ADMIN_USER" --admin_email="$WP_ADMIN_EMAIL" \
+    --admin_password="$WP_ADMIN_PASSWORD" --skip-email
+fi
+
+# --- Plugins (local dev can pre-download zips into /zips because of a sandboxed network) ---
+for p in woocommerce woocommerce-paypal-payments wordpress-seo redis-cache; do
+  if wp plugin is-installed "$p"; then
+    wp plugin activate "$p" || true
+  elif [ -f "/zips/$p.zip" ]; then
+    wp plugin install "/zips/$p.zip" --activate
+  else
+    wp plugin install "$p" --activate
+  fi
+done
+wp plugin delete akismet hello 2>/dev/null || true
+wp theme activate tilegather
+for t in $(wp theme list --field=name --status=inactive); do wp theme delete "$t" || true; done
+wp redis enable 2>/dev/null || true
+
+# --- Core settings ---
+opt blogdescription "$SITE_TAGLINE"
+opt timezone_string "America/New_York"
+opt date_format "F j, Y"
+opt permalink_structure "/guides/%postname%/"
+opt default_comment_status closed
+opt default_ping_status closed
+opt blog_public 1
+opt uploads_use_yearmonth_folders 0
+opt thumbnail_size_w 400; opt thumbnail_size_h 400
+opt medium_size_w 800;   wp option update medium_size_h 800
+opt large_size_w 1600;   wp option update large_size_h 1600
+
+# --- WooCommerce: USD, sell to US + Canada, no tax (duties included), free shipping ---
+opt woocommerce_store_address "Ships from our partner warehouse"
+opt woocommerce_default_country "CN"
+opt woocommerce_currency "USD"
+opt woocommerce_price_num_decimals 2
+opt woocommerce_allowed_countries "specific"
+opt woocommerce_specific_allowed_countries '["US","CA"]' --format=json
+opt woocommerce_ship_to_countries ""
+opt woocommerce_calc_taxes "no"
+opt woocommerce_weight_unit "lbs"
+opt woocommerce_dimension_unit "in"
+opt woocommerce_enable_guest_checkout "yes"
+opt woocommerce_enable_checkout_login_reminder "yes"
+opt woocommerce_enable_signup_and_login_from_checkout "yes"
+opt woocommerce_enable_reviews "yes"
+opt woocommerce_review_rating_verification_required "yes"
+opt woocommerce_enable_review_rating "yes"
+opt woocommerce_manage_stock "no"
+opt woocommerce_cart_redirect_after_add "no"
+opt woocommerce_enable_ajax_add_to_cart "yes"
+opt woocommerce_allow_tracking "no"
+opt woocommerce_show_marketplace_suggestions "no"
+opt woocommerce_analytics_enabled "yes"
+opt woocommerce_coming_soon "no"
+opt woocommerce_permalinks '{"product_base":"/product","category_base":"collections","tag_base":"product-tag","attribute_base":"","use_verbose_page_rules":false}' --format=json
+opt woocommerce_onboarding_profile '{"skipped":true}' --format=json
+opt woocommerce_task_list_hidden "yes"
+opt woocommerce_email_from_name "$SITE_TITLE"
+
+# Shipping zone: US + Canada, free shipping (duties included)
+if ! wp wc shipping_zone list --user=1 --field=name 2>/dev/null | grep -q "US & Canada"; then
+  ZID=$(wp wc shipping_zone create --name="US & Canada" --order=1 --user=1 --porcelain)
+  wp db query "INSERT INTO $(wp db prefix)woocommerce_shipping_zone_locations (zone_id, location_code, location_type) VALUES ($ZID,'US','country'),($ZID,'CA','country');"
+  MID=$(wp wc shipping_zone_method create "$ZID" --method_id=free_shipping --user=1 --porcelain)
+  wp wc shipping_zone_method update "$ZID" "$MID" --user=1 --settings='{"title":"Free shipping, duties included"}'
+fi
+
+# --- Pages ---
+mkpage() { # slug title [content]
+  id=$(wp post list --post_type=page --name="$1" --field=ID --format=ids)
+  if [ -z "$id" ]; then id=$(wp post create --post_type=page --post_status=publish --post_name="$1" --post_title="$2" --post_content="${3:-}" --porcelain); fi
+  echo "$id"
+}
+HOME_ID=$(mkpage home "Home")
+GUIDES_ID=$(mkpage guides "Mahjong Guides")
+opt show_on_front page
+opt page_on_front "$HOME_ID"
+opt page_for_posts "$GUIDES_ID"
+mkpage about "About Tilegather" >/dev/null
+mkpage contact "Contact" >/dev/null
+mkpage shipping-returns "Shipping & Returns" >/dev/null
+PRIV_ID=$(mkpage privacy-policy "Privacy Policy")
+opt wp_page_for_privacy_policy "$PRIV_ID"
+TERMS_ID=$(mkpage terms "Terms of Service")
+opt woocommerce_terms_page_id "$TERMS_ID"
+wp wc tool run install_pages --user=1 >/dev/null 2>&1 || true
+
+# --- Yoast basics ---
+wp option patch update wpseo company_or_person company 2>/dev/null || true
+wp option patch update wpseo company_name "$SITE_TITLE" 2>/dev/null || true
+wp option patch update wpseo_titles separator sc-pipe 2>/dev/null || true
+
+wp post delete 1 2 3 --force 2>/dev/null || true
+wp rewrite flush
+echo "setup done"

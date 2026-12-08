@@ -1,0 +1,14 @@
+# Local development override: docker compose -f docker-compose.yml -f docker-compose.local.yml up -d
+services:
+  caddy:
+    ports: !override
+      - "8080:80"
+  wpcli:
+    volumes:
+      - wp:/var/www/html
+      - ./wp-content/themes/tilegather:/var/www/html/wp-content/themes/tilegather
+      - ./wp-content/mu-plugins:/var/www/html/wp-content/mu-plugins
+      - ./scripts:/scripts:ro
+      - ./content:/content:ro
+      - ./php/zz-site.ini:/usr/local/etc/php/conf.d/zz-site.ini:ro
+      - ./local/zips:/zips:ro

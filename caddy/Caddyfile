@@ -1,0 +1,33 @@
+# Internal HTTP server. TLS is terminated by the host nginx, which proxies here.
+{
+	auto_https off
+	admin off
+	servers {
+		trusted_proxies static private_ranges
+		client_ip_headers X-Forwarded-For X-Real-IP
+	}
+}
+
+:80 {
+	root * /var/www/html
+	encode zstd gzip
+
+	@blocked path /xmlrpc.php /wp-config.php /readme.html /license.txt /.git* /.env /wp-content/uploads/*.php /wp-content/debug.log
+	respond @blocked 404
+
+	@static path *.css *.js *.woff2 *.webp *.avif *.jpg *.jpeg *.png *.svg *.ico
+	header @static Cache-Control "public, max-age=31536000, immutable"
+
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		X-Frame-Options "SAMEORIGIN"
+		-Server
+	}
+
+	php_fastcgi wordpress:9000 {
+		trusted_proxies private_ranges
+	}
+	file_server
+}

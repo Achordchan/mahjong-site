@@ -1,0 +1,116 @@
+# WordPress + WooCommerce stack for Tilegather.
+# Host nginx (TLS via certbot) -> Caddy (127.0.0.1:BIND_PORT, default 38090) -> PHP-FPM -> MariaDB, Redis object cache.
+# The server also runs other production services: this stack only binds 127.0.0.1 and has memory limits.
+# Usage: cp .env.example .env && edit, then `docker compose up -d`.
+name: mahjong
+
+services:
+  db:
+    image: mariadb:11.4
+    restart: unless-stopped
+    mem_limit: 512m
+    environment:
+      MARIADB_DATABASE: ${DB_NAME}
+      MARIADB_USER: ${DB_USER}
+      MARIADB_PASSWORD: ${DB_PASSWORD}
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD}
+    command:
+      - --innodb-buffer-pool-size=${DB_BUFFER_POOL:-256M}
+      - --max-connections=60
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    volumes:
+      - db:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    mem_limit: 96m
+    command: ["redis-server", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru", "--save", ""]
+
+  wordpress:
+    image: wordpress:php8.3-fpm
+    restart: unless-stopped
+    mem_limit: 768m
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    environment:
+      WORDPRESS_DB_HOST: db
+      WORDPRESS_DB_NAME: ${DB_NAME}
+      WORDPRESS_DB_USER: ${DB_USER}
+      WORDPRESS_DB_PASSWORD: ${DB_PASSWORD}
+      WORDPRESS_TABLE_PREFIX: ${TABLE_PREFIX:-mj_}
+      WORDPRESS_CONFIG_EXTRA: |
+        define('WP_HOME', '${SITE_URL}');
+        define('WP_SITEURL', '${SITE_URL}');
+        define('WP_REDIS_HOST', 'redis');
+        define('WP_ENVIRONMENT_TYPE', '${WP_ENV:-production}');
+        define('DISALLOW_FILE_EDIT', true);
+        define('WP_POST_REVISIONS', 10);
+        define('WP_MEMORY_LIMIT', '256M');
+        define('AUTOMATIC_UPDATER_DISABLED', false);
+        define('WP_AUTO_UPDATE_CORE', 'minor');
+        if (isset($$_SERVER['HTTP_X_FORWARDED_PROTO']) && $$_SERVER['HTTP_X_FORWARDED_PROTO'] === 'https') { $$_SERVER['HTTPS'] = 'on'; }
+    volumes:
+      - wp:/var/www/html
+      - ./wp-content/themes/tilegather:/var/www/html/wp-content/themes/tilegather
+      - ./wp-content/mu-plugins:/var/www/html/wp-content/mu-plugins
+      - ./php/zz-site.ini:/usr/local/etc/php/conf.d/zz-site.ini:ro
+      - ./php/zz-fpm.conf:/usr/local/etc/php-fpm.d/zz-fpm.conf:ro
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    mem_limit: 96m
+    depends_on: [wordpress]
+    ports:
+      - "127.0.0.1:${BIND_PORT:-38090}:80"
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - wp:/var/www/html:ro
+      - ./wp-content/themes/tilegather:/var/www/html/wp-content/themes/tilegather:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+  # One-off admin tool: docker compose run --rm wpcli wp <command>
+  wpcli:
+    image: wordpress:cli-php8.3
+    profiles: ["tools"]
+    user: "33:33"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      WORDPRESS_DB_HOST: db
+      WORDPRESS_DB_NAME: ${DB_NAME}
+      WORDPRESS_DB_USER: ${DB_USER}
+      WORDPRESS_DB_PASSWORD: ${DB_PASSWORD}
+      WORDPRESS_TABLE_PREFIX: ${TABLE_PREFIX:-mj_}
+      SITE_URL: ${SITE_URL}
+      SITE_TITLE: ${SITE_TITLE:-Tilegather}
+      SITE_TAGLINE: ${SITE_TAGLINE:-}
+      WP_ADMIN_USER: ${WP_ADMIN_USER:-}
+      WP_ADMIN_EMAIL: ${WP_ADMIN_EMAIL:-}
+      WP_ADMIN_PASSWORD: ${WP_ADMIN_PASSWORD:-}
+      HOME: /tmp
+    volumes:
+      - wp:/var/www/html
+      - ./wp-content/themes/tilegather:/var/www/html/wp-content/themes/tilegather
+      - ./wp-content/mu-plugins:/var/www/html/wp-content/mu-plugins
+      - ./scripts:/scripts:ro
+      - ./content:/content:ro
+      - ./php/zz-site.ini:/usr/local/etc/php/conf.d/zz-site.ini:ro
+
+volumes:
+  db:
+  wp:
+  caddy_data:
+  caddy_config:
