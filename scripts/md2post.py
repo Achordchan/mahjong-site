@@ -34,6 +34,17 @@ def _flatten(m):
     fig = re.sub(r'<style>.*?</style>', '', m.group(0), flags=re.S)
     return re.sub(r'>\s+<', '><', ' '.join(fig.split()))
 html = re.sub(r'<figure class="blog-chart">.*?</figure>', _flatten, html, flags=re.S)
+# Inline images: drafts reference img/<file> (a local copy for preview); the site serves the same
+# file from the media library, so point at /wp-content/uploads/<file> and add size + lazy loading.
+def _img(m):
+    before, name = m.group(1), m.group(2)
+    local = src.parent / 'img' / name
+    attrs = ''
+    if local.exists():
+        w, h = Image.open(local).size
+        attrs = f' width="{w}" height="{h}"'
+    return f'<img {before}{attrs.strip()} loading="lazy" decoding="async" src="/wp-content/uploads/{name}"'.replace('  ', ' ')
+html = re.sub(r'<img ([^>]*?)src="img/([^"]+)"', _img, html)
 # Internal links stay relative so they work on any host.
 html = html.replace('href="https://tilegather.com/', 'href="/')
 
