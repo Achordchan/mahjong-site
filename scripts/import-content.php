@@ -95,17 +95,36 @@ foreach (glob('/content/posts/*.json') as $file) {
 // Images are looked up in the media library by file name; files in /content/products/img/ are uploaded if missing.
 function tg_attachment_by_file($file) {
     global $wpdb;
+    // 1. Uploaded by this script before: keyed by source file name, survives renames and format changes.
     $id = (int) $wpdb->get_var($wpdb->prepare(
-        "SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = '_wp_attached_file' AND (meta_value = %s OR meta_value LIKE %s) ORDER BY post_id DESC LIMIT 1",
-        $file, '%/' . $wpdb->esc_like($file)
+        "SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = '_tg_source' AND meta_value = %s ORDER BY post_id ASC LIMIT 1", $file
     ));
+    if (!$id) {
+        // 2. By file name. Regenerating with the WebP output format can turn foo.jpg into foo.webp
+        //    (the original is kept as original_image), so match the same base name with any image extension.
+        //    Oldest match first, so the original upload wins over any later duplicate.
+        $base = preg_replace('/\.(jpe?g|png|webp)$/i', '', $file);
+        $names = array_unique([$file, "$base.jpg", "$base.jpeg", "$base.png", "$base.webp"]);
+        $where = []; $args = [];
+        foreach ($names as $n) {
+            $where[] = 'meta_value = %s OR meta_value LIKE %s';
+            $args[] = $n; $args[] = '%/' . $wpdb->esc_like($n);
+        }
+        $id = (int) $wpdb->get_var($wpdb->prepare(
+            "SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = '_wp_attached_file' AND (" . implode(' OR ', $where) . ") ORDER BY post_id ASC LIMIT 1",
+            ...$args
+        ));
+        if ($id) update_post_meta($id, '_tg_source', $file);
+    }
     if ($id || !is_file("/content/products/img/$file")) return $id;
     require_once ABSPATH . 'wp-admin/includes/image.php';
     require_once ABSPATH . 'wp-admin/includes/file.php';
     require_once ABSPATH . 'wp-admin/includes/media.php';
     $tmp = wp_tempnam($file); copy("/content/products/img/$file", $tmp);
     $id = media_handle_sideload(['name' => $file, 'tmp_name' => $tmp], 0);
-    return is_wp_error($id) ? 0 : (int) $id;
+    if (is_wp_error($id)) return 0;
+    update_post_meta($id, '_tg_source', $file);
+    return (int) $id;
 }
 $pfile = '/content/products/products.json';
 if (is_file($pfile) && function_exists('wc_get_product')) {
