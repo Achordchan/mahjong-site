@@ -67,3 +67,19 @@ add_filter('wp_mail', function ($args) {
 add_action('wp_mail_failed', function ($error) {
     error_log('[tilegather-mail] send failed: ' . $error->get_error_message());
 });
+
+// Monthly mail check to the admin inbox. Brevo disables an SMTP key after 90 days without use,
+// so this keeps the key alive in quiet months and shows quickly if sending has broken.
+add_filter('cron_schedules', function ($s) {
+    $s['tg_monthly'] = ['interval' => 30 * DAY_IN_SECONDS, 'display' => 'Every 30 days'];
+    return $s;
+});
+add_action('init', function () {
+    if (tg_mail_env('SMTP_PASS') !== '' && !wp_next_scheduled('tg_mail_check')) {
+        wp_schedule_event(time() + HOUR_IN_SECONDS, 'tg_monthly', 'tg_mail_check');
+    }
+});
+add_action('tg_mail_check', function () {
+    $to = tg_mail_env('MAIL_CHECK_TO', get_option('admin_email'));
+    wp_mail($to, 'Tilegather mail check', "This monthly message confirms that the store can still send email (order confirmations use the same relay).\n\nSent " . gmdate('Y-m-d H:i') . " UTC from " . home_url('/') . "\nNo action is needed. If this message stops arriving, order emails may have stopped too.");
+});
