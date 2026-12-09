@@ -1,7 +1,7 @@
 <?php
 /**
  * Plugin Name: Tilegather mail (SMTP)
- * Description: Sends all site mail (WooCommerce order emails included) through the SMTP relay set in .env.
+ * Description: Sends all site mail (WooCommerce order emails included) through the SMTP relay set in .env (Resend).
  *
  * Settings come from the container environment (docker-compose passes them from .env):
  *   SMTP_HOST, SMTP_PORT (587 = STARTTLS, 465 = implicit TLS), SMTP_USER, SMTP_PASS,
@@ -68,8 +68,8 @@ add_action('wp_mail_failed', function ($error) {
     error_log('[tilegather-mail] send failed: ' . $error->get_error_message());
 });
 
-// Monthly mail check to the admin inbox. Brevo disables an SMTP key after 90 days without use,
-// so this keeps the key alive in quiet months and shows quickly if sending has broken.
+// Monthly mail check to the admin inbox, so a broken relay or a revoked key shows up quickly
+// even in months without orders.
 add_filter('cron_schedules', function ($s) {
     $s['tg_monthly'] = ['interval' => 30 * DAY_IN_SECONDS, 'display' => 'Every 30 days'];
     return $s;
