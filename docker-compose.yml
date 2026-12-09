@@ -48,6 +48,12 @@ services:
       WORDPRESS_DB_USER: ${DB_USER}
       WORDPRESS_DB_PASSWORD: ${DB_PASSWORD}
       WORDPRESS_TABLE_PREFIX: ${TABLE_PREFIX:-mj_}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      MAIL_FROM_NAME: ${MAIL_FROM_NAME:-}
       WORDPRESS_CONFIG_EXTRA: |
         define('WP_HOME', '${SITE_URL}');
         define('WP_SITEURL', '${SITE_URL}');
@@ -100,6 +106,12 @@ services:
       WP_ADMIN_USER: ${WP_ADMIN_USER:-}
       WP_ADMIN_EMAIL: ${WP_ADMIN_EMAIL:-}
       WP_ADMIN_PASSWORD: ${WP_ADMIN_PASSWORD:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      MAIL_FROM_NAME: ${MAIL_FROM_NAME:-}
       HOME: /tmp
     volumes:
       - wp:/var/www/html
