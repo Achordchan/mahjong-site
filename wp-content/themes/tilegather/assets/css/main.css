@@ -310,5 +310,6 @@ input:focus, select:focus, textarea:focus { border-color: var(--green); outline:
 .prose .table-wrap table { margin: 0; min-width: 520px; }
 .prose figure.blog-chart { margin: 2em 0; padding: 1.2em; background: #fff; border: 1px solid var(--line); border-radius: var(--radius); color: var(--ink); }
 .prose figure.blog-chart svg { display: block; width: 100%; height: auto; }
+.prose figure.blog-chart svg[viewBox^="0 0 360 "] { max-width: 400px !important; margin: 0 auto; }
 .prose figure.blog-chart figcaption { font-size: .85rem; color: var(--ink-2); margin-top: .6em; text-align: center; }
 .prose h3 + p { margin-top: .4em; }
