@@ -119,6 +119,18 @@ LOGO_URL=$(wp eval "echo wp_get_attachment_url($LOGO_ID);")
 wp option patch update wpseo_titles company_logo "$LOGO_URL" 2>/dev/null || wp option patch insert wpseo_titles company_logo "$LOGO_URL"
 wp option patch update wpseo_titles company_logo_id "$LOGO_ID" 2>/dev/null || wp option patch insert wpseo_titles company_logo_id "$LOGO_ID"
 opt site_icon "$LOGO_ID"
+# JPEG/PNG uploads are stored as WebP (theme image_editor_output_format), but WordPress keeps the
+# original mime type on the attachment, so og:image:type and schema said image/jpeg. Match it to the file.
+wp eval 'foreach (get_posts(["post_type"=>"attachment","post_status"=>"inherit","numberposts"=>-1,"fields"=>"ids"]) as $id) { $f = get_attached_file($id); if ($f && str_ends_with(strtolower($f), ".webp") && get_post_mime_type($id) !== "image/webp") { wp_update_post(["ID"=>$id,"post_mime_type"=>"image/webp"]); } }'
+# Default social share image for pages without their own (home, shop, categories, policies).
+OG_ID=$(wp post list --post_type=attachment --meta_key=_tg_source --meta_value=og-default.jpg --field=ID | head -n1)
+if [ -z "$OG_ID" ]; then
+  OG_ID=$(wp media import wp-content/themes/tilegather/assets/img/og-default.jpg --title="Mahjong tiles on a green mat (illustration)" --alt="Illustration: American mahjong tiles and racks set up on a green table mat" --porcelain)
+  wp post meta update "$OG_ID" _tg_source og-default.jpg >/dev/null
+fi
+OG_URL=$(wp eval "echo wp_get_attachment_url($OG_ID);")
+wp option patch update wpseo_social og_default_image "$OG_URL" 2>/dev/null || wp option patch insert wpseo_social og_default_image "$OG_URL"
+wp option patch update wpseo_social og_default_image_id "$OG_ID" 2>/dev/null || wp option patch insert wpseo_social og_default_image_id "$OG_ID"
 wp option patch update wpseo_titles separator sc-pipe 2>/dev/null || true
 # One-author site: no author archive (it would duplicate /guides/ and expose the login name),
 # and the single "Guides" category archive would duplicate /guides/ too.
