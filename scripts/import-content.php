@@ -139,14 +139,20 @@ if (is_file($pfile) && function_exists('wc_get_product')) {
         $product->set_sku($d['sku']);
         $product->set_menu_order((int) ($d['menu_order'] ?? 0));
         $product->set_short_description($d['short_description']);
-        $product->set_description(file_get_contents('/content/products/' . $d['description_file']));
+        $missing = [];
+        // Detail images: <img src="img/<file>"> in a description becomes the media-library image (responsive, lazy).
+        $desc = preg_replace_callback('#<img src="img/([^"]+)"[^>]*>#', function ($m) use (&$missing) {
+            $aid = tg_attachment_by_file($m[1]);
+            if (!$aid) { $missing[] = $m[1]; return ''; }
+            return wp_get_attachment_image($aid, 'large', false, ['class' => 'tg-detail-img', 'loading' => 'lazy', 'sizes' => '(max-width: 860px) 100vw, 820px']);
+        }, file_get_contents('/content/products/' . $d['description_file']));
+        $product->set_description($desc);
         $product->set_weight($d['weight']);
         [$l, $w, $h] = $d['dimensions'];
         $product->set_length($l); $product->set_width($w); $product->set_height($h);
         $product->set_reviews_allowed(true);
         $cat = get_term_by('slug', $d['category'], 'product_cat');
         if ($cat) $product->set_category_ids([$cat->term_id]);
-        $missing = [];
         $img = tg_attachment_by_file($d['image']); if (!$img) $missing[] = $d['image'];
         $product->set_image_id($img);
         $gallery = [];

@@ -13,7 +13,7 @@
     "short_description": "<p>A quiet, cushioned 31.5 in square play surface with our own prints, a natural rubber back that grips the table and a stitched edge. Rolls up into the included drawstring carry bag.</p>",
     "description_file": "tg-mat-80.html",
     "image": "mockup-mat-citrus-grove.jpg",
-    "gallery": ["mockup-mat-blue-peony.jpg", "mockup-mat-evergreen.jpg", "tg-mat-80-1688-07-clean.jpg", "tg-mat-80-detail-size.jpg", "tg-mat-80-detail-top.jpg"],
+    "gallery": ["mockup-mat-blue-peony.jpg", "mockup-mat-evergreen.jpg", "tg-mat-80-detail-size.jpg"],
     "attribute": "Print",
     "variations": [
       {"option": "Citrus Grove", "sku": "TG-MAT-80-CG", "image": "mockup-mat-citrus-grove.jpg"},
@@ -35,7 +35,7 @@
     "short_description": "<p>Four 17.5 in two-in-one racks: each holds your tiles and has a pusher arm that slides your wall toward the center. Choose pink, teal or clear.</p>",
     "description_file": "tg-rack-4.html",
     "image": "tg-rack-4-1688-03.jpg",
-    "gallery": ["tg-rack-4-1688-04.jpg", "tg-rack-4-1688-05.jpg", "tg-rack-4-detail-size.jpg", "tg-rack-4-detail-tiles.jpg"],
+    "gallery": ["tg-rack-4-1688-04.jpg", "tg-rack-4-1688-05.jpg", "tg-rack-4-detail-size.jpg"],
     "attribute": "Color",
     "variations": [
       {"option": "Pink", "sku": "TG-RACK-4-PK", "image": "tg-rack-4-1688-03.jpg"},
@@ -57,7 +57,7 @@
     "short_description": "<p>Four 17.5 in racks cut from solid acrylic with a scalloped top edge and built-in magnets. Choose amber tortoiseshell, green tortoiseshell or clear.</p>",
     "description_file": "tg-rack-acr.html",
     "image": "tg-rack-acr-1688-03-clean.jpg",
-    "gallery": ["tg-rack-acr-1688-01-clean.jpg", "tg-rack-acr-detail-size.jpg", "tg-rack-acr-detail-thickness.jpg", "tg-rack-acr-detail-magnet.jpg"],
+    "gallery": ["tg-rack-acr-1688-01-clean.jpg", "tg-rack-acr-detail-size.jpg"],
     "attribute": "Color",
     "variations": [
       {"option": "Amber Tortoiseshell", "sku": "TG-RACK-ACR-AM", "image": "tg-rack-acr-1688-03-clean.jpg"},
@@ -79,7 +79,7 @@
     "short_description": "<p>Three printed bags that carry a whole game: a roomy tote with rope handles, a zip pouch for tiles and a long bag for racks and pushers. Tiles and racks are not included.</p>",
     "description_file": "tg-bag-set.html",
     "image": "tg-bag-set-1688-01.jpg",
-    "gallery": ["tg-bag-set-1688-02.jpg", "tg-bag-set-1688-04.jpg", "tg-bag-set-1688-05.jpg", "tg-bag-set-detail-floral.jpg", "tg-bag-set-detail-sage.jpg"],
+    "gallery": ["tg-bag-set-1688-02.jpg", "tg-bag-set-1688-04.jpg"],
     "attribute": "Print",
     "variations": [
       {"option": "Garden Floral", "sku": "TG-BAG-SET-FL", "image": "tg-bag-set-1688-01.jpg"},
@@ -100,7 +100,7 @@
     "short_description": "<p>A long drawstring bag sized for 17.5 in racks and pushers, with an Oxford cloth outer and a smooth polyester lining. Blue or purple paisley.</p>",
     "description_file": "tg-bag-ds.html",
     "image": "tg-bag-ds-1688-01.jpg",
-    "gallery": ["tg-bag-ds-1688-03.jpg", "tg-bag-ds-1688-05.jpg", "tg-bag-ds-1688-08.jpg", "tg-bag-ds-1688-04.jpg", "tg-bag-ds-detail-11.jpg", "tg-bag-ds-detail-13.jpg", "tg-bag-ds-detail-04.jpg", "tg-bag-ds-detail-12.jpg", "tg-bag-ds-detail-02.jpg"],
+    "gallery": ["tg-bag-ds-1688-03.jpg", "tg-bag-ds-1688-05.jpg"],
     "attribute": "Print",
     "variations": [
       {"option": "Blue Paisley", "sku": "TG-BAG-DS-BL", "image": "tg-bag-ds-1688-01.jpg"},
@@ -121,7 +121,7 @@
     "short_description": "<p>Two clear tri-fold sleeves that keep your yearly hand card clean, flat and readable through a season of games. Card not included.</p>",
     "description_file": "tg-sleeve-2.html",
     "image": "tg-sleeve-2-1688-01.jpg",
-    "gallery": ["tg-sleeve-2-detail-size.jpg", "tg-sleeve-2-detail-material.jpg"]
+    "gallery": ["tg-sleeve-2-detail-size.jpg"]
   },
   {
     "sku": "TG-GIFT",
@@ -137,7 +137,7 @@
     "short_description": "<p>Everything a mahj player reaches for each week: our 31.5 in mat in the print you choose, a lined blue paisley rack bag and two clear card sleeves. $14 less than buying them separately.</p>",
     "description_file": "tg-gift.html",
     "image": "tg-gift-set-citrus-grove.jpg",
-    "gallery": ["tg-gift-set-blue-peony.jpg", "tg-bag-ds-1688-01.jpg", "tg-sleeve-2-1688-01.jpg", "tg-mat-80-detail-top.jpg", "tg-sleeve-2-detail-size.jpg"],
+    "gallery": ["tg-gift-set-blue-peony.jpg", "tg-bag-ds-1688-01.jpg", "tg-sleeve-2-1688-01.jpg"],
     "attribute": "Mat print",
     "variations": [
       {"option": "Citrus Grove", "sku": "TG-GIFT-CG", "image": "tg-gift-set-citrus-grove.jpg"},
