@@ -41,7 +41,7 @@ add_action('woocommerce_single_product_summary', function () {
 
 // Delivery estimate line.
 add_action('woocommerce_single_product_summary', function () {
-    echo '<p class="pdp-delivery">Ships in 1–3 business days. Delivered in about 8–15 business days to the US and Canada.</p>';
+    echo '<p class="pdp-delivery">Ships in 1–3 business days. Delivered in about 8–15 business days to the US and Canada. Orders of $89 or more get a free pack of card sleeves.</p>';
 }, 36);
 
 // Show the category intro (term description) above products, and long-form content below the grid.
@@ -76,6 +76,67 @@ add_filter('woocommerce_package_rates', function ($rates) {
     $free = array_filter($rates, fn($r) => $r->get_method_id() === 'free_shipping');
     return $free ? $free : $rates;
 }, 100);
+
+// Free gift: a pack of clear card sleeves is added at $0 once the other items reach $89,
+// and removed again if the cart drops below that. It rides in the same parcel as the order.
+const TG_GIFT_MIN = 89;
+const TG_GIFT_SKU = 'TG-SLEEVE-2-CL';
+add_action('woocommerce_before_calculate_totals', function ($cart) {
+    static $busy = false;
+    if ($busy || (is_admin() && !wp_doing_ajax())) return;
+    $vid = wc_get_product_id_by_sku(TG_GIFT_SKU);
+    if (!$vid) return;
+    $busy = true;
+    $sub = 0; $gift = null;
+    foreach ($cart->get_cart() as $k => $item) {
+        if (!empty($item['tg_free_gift'])) { $gift = $k; continue; }
+        $sub += (float) $item['data']->get_price() * $item['quantity'];
+    }
+    if ($sub >= TG_GIFT_MIN && !$gift) {
+        $cart->add_to_cart(wp_get_post_parent_id($vid), 1, $vid, wc_get_product_variation_attributes($vid), ['tg_free_gift' => 1]);
+    } elseif ($sub < TG_GIFT_MIN && $gift) {
+        $cart->remove_cart_item($gift);
+    }
+    foreach ($cart->get_cart() as $k => $item) {
+        if (empty($item['tg_free_gift'])) continue;
+        $item['data']->set_price(0);
+        if ((int) $item['quantity'] !== 1) $cart->set_quantity($k, 1, false);
+    }
+    $busy = false;
+}, 20);
+add_filter('woocommerce_cart_item_name', function ($name, $item) {
+    return empty($item['tg_free_gift']) ? $name : $name . ' <span class="tg-gift-tag">Free gift</span>';
+}, 10, 2);
+add_filter('woocommerce_cart_item_quantity', fn($q, $k, $item) => empty($item['tg_free_gift']) ? $q : '1', 10, 3);
+add_filter('woocommerce_cart_item_remove_link', fn($l, $k) => empty(WC()->cart->get_cart()[$k]['tg_free_gift']) ? $l : '', 10, 2);
+// Cart and checkout: say how far the order is from the free gift.
+$tg_gift_note = function () {
+    if (!WC()->cart) return;
+    $sub = 0;
+    foreach (WC()->cart->get_cart() as $item) {
+        if (empty($item['tg_free_gift'])) $sub += (float) $item['data']->get_price() * $item['quantity'];
+    }
+    $msg = $sub >= TG_GIFT_MIN
+        ? 'Your order gets a free pack of clear card sleeves.'
+        : sprintf('Add %s more to get a free pack of clear card sleeves.', wc_price(TG_GIFT_MIN - $sub));
+    echo '<p class="tg-gift-note">' . wp_kses_post($msg) . '</p>';
+};
+add_action('woocommerce_before_cart_table', $tg_gift_note);
+add_action('woocommerce_review_order_before_payment', $tg_gift_note);
+// The cart and checkout pages use the WooCommerce blocks: label the gift line, lock its quantity,
+// and print the same note above each block.
+add_filter('woocommerce_get_item_data', function ($data, $item) {
+    if (!empty($item['tg_free_gift'])) $data[] = ['key' => 'Gift', 'value' => 'Free with orders of $' . TG_GIFT_MIN . ' or more'];
+    return $data;
+}, 10, 2);
+add_filter('woocommerce_store_api_product_quantity_editable', fn($e, $p, $item) => empty($item['tg_free_gift']) ? $e : false, 10, 3);
+foreach (['woocommerce/cart', 'woocommerce/checkout'] as $tg_block) {
+    add_filter("render_block_$tg_block", function ($html) use ($tg_gift_note) {
+        if (!WC()->cart || WC()->cart->is_empty()) return $html;
+        ob_start(); $tg_gift_note();
+        return ob_get_clean() . $html;
+    });
+}
 
 // Checkout: keep fields lean.
 add_filter('woocommerce_checkout_fields', function ($f) {
