@@ -343,10 +343,10 @@
       {"option": "Sky Floral", "sku": "TG-BAG-DS-SKYFLO", "image": "tg-bag-ds-sky-floral.jpg", "price": "18"},
       {"option": "White Floral", "sku": "TG-BAG-DS-WHIFLO", "image": "tg-bag-ds-white-floral.jpg", "price": "18"},
       {"option": "Pastel Marble", "sku": "TG-BAG-DS-PASMAR", "image": "tg-bag-ds-pastel-marble.jpg", "price": "18"},
-      {"option": "Blue Paisley + 4 Rainbow Racks", "sku": "TG-BAG-DS-BLUPAI4RAIRAC", "image": "tg-bag-ds-blue-paisley-rainbow-racks.jpg", "price": "42", "note": "Bag plus four 17.5 in two-in-one racks with pushers.", "weight": "2.0"},
-      {"option": "Blue Paisley + 4 Clear Racks", "sku": "TG-BAG-DS-BLUPAI4CLERAC", "image": "tg-bag-ds-blue-paisley-clear-racks.jpg", "price": "42", "note": "Bag plus four 17.5 in two-in-one racks with pushers.", "weight": "2.0"},
-      {"option": "Purple Paisley + 4 Rainbow Racks", "sku": "TG-BAG-DS-PURPAI4RAIRAC", "image": "tg-bag-ds-purple-paisley-rainbow-racks.jpg", "price": "42", "note": "Bag plus four 17.5 in two-in-one racks with pushers.", "weight": "2.0"},
-      {"option": "Purple Paisley + 4 Clear Racks", "sku": "TG-BAG-DS-PURPAI4CLERAC", "image": "tg-bag-ds-purple-paisley-clear-racks.jpg", "price": "42", "note": "Bag plus four 17.5 in two-in-one racks with pushers.", "weight": "2.0"}
+      {"option": "Blue Paisley + 4 Rainbow Racks", "sku": "TG-BAG-DS-BLUPAI4RAIRAC", "image": "tg-bag-ds-blue-paisley-rainbow-racks.jpg", "price": "49", "note": "Bag plus four 17.5 in two-in-one racks with pushers.", "weight": "2.0"},
+      {"option": "Blue Paisley + 4 Clear Racks", "sku": "TG-BAG-DS-BLUPAI4CLERAC", "image": "tg-bag-ds-blue-paisley-clear-racks.jpg", "price": "49", "note": "Bag plus four 17.5 in two-in-one racks with pushers.", "weight": "2.0"},
+      {"option": "Purple Paisley + 4 Rainbow Racks", "sku": "TG-BAG-DS-PURPAI4RAIRAC", "image": "tg-bag-ds-purple-paisley-rainbow-racks.jpg", "price": "49", "note": "Bag plus four 17.5 in two-in-one racks with pushers.", "weight": "2.0"},
+      {"option": "Purple Paisley + 4 Clear Racks", "sku": "TG-BAG-DS-PURPAI4CLERAC", "image": "tg-bag-ds-purple-paisley-clear-racks.jpg", "price": "49", "note": "Bag plus four 17.5 in two-in-one racks with pushers.", "weight": "2.0"}
     ]
   },
   {
