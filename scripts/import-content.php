@@ -132,6 +132,12 @@ if (is_file($pfile) && function_exists('wc_get_product')) {
         $id = wc_get_product_id_by_sku($d['sku']);
         $variable = !empty($d['variations']);
         $product = $id ? wc_get_product($id) : ($variable ? new WC_Product_Variable() : new WC_Product_Simple());
+        if ($id && $variable && !$product->is_type('variable')) {
+            // A simple product that gained options (e.g. a second finish) becomes variable.
+            wp_set_object_terms($id, 'variable', 'product_type');
+            wc_delete_product_transients($id);
+            $product = new WC_Product_Variable($id);
+        }
         $product->set_name($d['name']);
         $product->set_slug($d['slug']);
         $product->set_status('publish');
@@ -160,13 +166,26 @@ if (is_file($pfile) && function_exists('wc_get_product')) {
         $product->set_gallery_image_ids($gallery);
         if (!$variable) { $product->set_regular_price($d['price']); $product->set_stock_status('instock'); }
         else {
-            $attr = new WC_Product_Attribute();
-            $attr->set_name($d['attribute']);
-            $attr->set_options(array_column($d['variations'], 'option'));
-            $attr->set_visible(true);
-            $attr->set_variation(true);
-            $product->set_attributes([$attr]);
-            $product->set_default_attributes([sanitize_title($d['attribute']) => $d['variations'][0]['option']]);
+            // One attribute ("attribute" + variations[].option) or several
+            // ("attributes": [names] + variations[].attrs: {name: value}).
+            $names = $d['attributes'] ?? [$d['attribute']];
+            $vals = function ($v) use ($d, $names) {
+                return isset($d['attributes']) ? $v['attrs'] : [$names[0] => $v['option']];
+            };
+            $attrs = []; $defaults = [];
+            foreach ($names as $n) {
+                $opts = [];
+                foreach ($d['variations'] as $v) { $o = $vals($v)[$n]; if (!in_array($o, $opts, true)) $opts[] = $o; }
+                $attr = new WC_Product_Attribute();
+                $attr->set_name($n);
+                $attr->set_options($opts);
+                $attr->set_visible(true);
+                $attr->set_variation(true);
+                $attrs[] = $attr;
+                $defaults[sanitize_title($n)] = $vals($d['variations'][0])[$n];
+            }
+            $product->set_attributes($attrs);
+            $product->set_default_attributes($defaults);
         }
         $id = $product->save();
         if ($variable) {
@@ -176,12 +195,17 @@ if (is_file($pfile) && function_exists('wc_get_product')) {
                 $var = $vid ? wc_get_product($vid) : new WC_Product_Variation();
                 $var->set_parent_id($id);
                 $var->set_sku($v['sku']);
-                $var->set_attributes([sanitize_title($d['attribute']) => $v['option']]);
+                $va = [];
+                foreach ($vals($v) as $n => $o) $va[sanitize_title($n)] = $o;
+                $var->set_attributes($va);
                 $var->set_regular_price($v['price'] ?? $d['price']);
+                $var->set_weight($v['weight'] ?? '');
+                $var->set_description($v['note'] ?? '');
                 $var->set_stock_status('instock');
                 $var->set_manage_stock(false);
                 $var->set_status('publish');
-                $vimg = tg_attachment_by_file($v['image']); if (!$vimg) $missing[] = $v['image'];
+                $vimg = !empty($v['image']) ? tg_attachment_by_file($v['image']) : 0;
+                if (!empty($v['image']) && !$vimg) $missing[] = $v['image'];
                 $var->set_image_id($vimg);
                 $keep[] = $var->save();
             }

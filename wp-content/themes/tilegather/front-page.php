@@ -3,7 +3,7 @@ get_header();
 $img = get_template_directory_uri() . '/assets/img/';
 $cats = [
     ['mahjong-mats', 'Mahjong Mats', 'Quiet, cushioned play surfaces sized for a four-player table.', 'cat-mats.webp'],
-    ['mahjong-bags', 'Mahjong Bags', 'Tote sets and lined rack bags that carry the whole game.', 'cat-bags.webp'],
+    ['mahjong-bags', 'Mahjong Bags', 'Tote sets, velvet bags and drawstring rack bags that carry the whole game.', 'cat-bags.webp'],
     ['mahjong-racks', 'Racks & Pushers', 'Sturdy two-in-one racks that build and push your wall.', 'cat-racks.webp'],
     ['mahjong-gifts', 'Gifts', 'Ready-to-give sets for the mahj player in your life.', 'cat-gifts.webp'],
 ];
@@ -80,7 +80,7 @@ $cats = [
         <p class="eyebrow">Made for the American game</p>
         <h2 class="section-title">Quieter tiles, faster walls, a table that looks the part</h2>
         <p>American mahjong is played with 152 tiles, four racks and a lot of shuffling. Our mats are sized to cover a standard card table, with a soft top that softens the clatter and a non-slip base that keeps the wall where you built it.</p>
-        <p>Two-in-one racks hold your hand and your wall, and the pusher arm slides the wall to the center without lifting a tile. Tote sets and lined rack bags keep everything together between games.</p>
+        <p>Two-in-one racks hold your hand and your wall, and the pusher arm slides the wall to the center without lifting a tile. Tote sets and rack bags keep everything together between games.</p>
         <a class="btn" href="<?php echo esc_url(home_url('/mahjong-racks/')); ?>">See racks &amp; pushers</a>
       </div>
     </div>
