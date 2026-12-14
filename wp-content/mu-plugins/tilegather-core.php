@@ -67,6 +67,10 @@ remove_action('wp_head', 'wp_generator');
 remove_action('wp_head', 'wlwmanifest_link');
 remove_action('wp_head', 'rsd_link');
 remove_action('wp_head', 'wp_shortlink_wp_head');
+// Do not advertise the REST API root in <head> or the Link header (crawlers were picking up /wp-json/).
+remove_action('wp_head', 'rest_output_link_wp_head', 10);
+remove_action('template_redirect', 'rest_output_link_header', 11);
+remove_action('template_redirect', 'wp_shortlink_header', 11);
 remove_action('wp_head', 'print_emoji_detection_script', 7);
 remove_action('wp_print_styles', 'print_emoji_styles');
 add_filter('xmlrpc_enabled', '__return_false');
@@ -77,6 +81,34 @@ add_action('wp', function () {
         remove_action('wp_head', 'feed_links_extra', 3);
     }
 });
+
+// Product review feeds (/product/<slug>/feed/) are thin noindex pages; stop advertising them.
+add_action('wp', function () {
+    if (is_singular('product')) {
+        remove_action('wp_head', 'feed_links_extra', 3);
+    }
+});
+
+// Keep crawlers out of AJAX endpoints, the REST API, per-item feeds and internal search results.
+// Root /feed/ stays crawlable; "/*/feed/" needs a path segment before /feed/.
+add_filter('robots_txt', function ($output, $public) {
+    if (!$public) return $output;
+    $rules = implode("\n", [
+        'Disallow: /?wc-ajax=',
+        'Disallow: /*?wc-ajax=',
+        'Disallow: /wp-json/',
+        'Disallow: /*/feed/',
+        'Disallow: /?s=',
+        'Disallow: /?s&',
+        'Disallow: /search/',
+        'Disallow: /wp-admin/admin-ajax.php?action=rest-nonce',
+    ]);
+    $anchor = "Allow: /wp-admin/admin-ajax.php";
+    if (strpos($output, $anchor) !== false) {
+        return str_replace($anchor, $rules . "\n" . $anchor, $output);
+    }
+    return "User-agent: *\n" . $rules . "\n\n" . $output;
+}, 20, 2);
 
 // Do not list user accounts to anonymous visitors through the REST API (it exposes login slugs).
 add_filter('rest_endpoints', function ($endpoints) {
