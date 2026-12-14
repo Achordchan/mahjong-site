@@ -195,6 +195,14 @@ if (is_file($pfile) && function_exists('wc_get_product')) {
         $note = $missing ? ' (missing images: ' . implode(', ', array_unique($missing)) . ')' : '';
         WP_CLI::success("product {$d['sku']} (#$id)$note");
     }
+    // "Pairs well with": products.json "upsells" lists SKUs, set once every product exists.
+    foreach (json_decode(file_get_contents($pfile), true) as $d) {
+        if (!isset($d['upsells'])) continue;
+        $p = wc_get_product(wc_get_product_id_by_sku($d['sku']));
+        if (!$p) continue;
+        $p->set_upsell_ids(array_values(array_filter(array_map('wc_get_product_id_by_sku', $d['upsells']))));
+        $p->save();
+    }
 }
 delete_transient('tg_top_cat_slugs');
 // Image alt text: /content/products/image-alts.json maps a media file name to its alt text.

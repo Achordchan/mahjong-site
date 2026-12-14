@@ -6,6 +6,7 @@
         <span class="brand-name">Tilegather</span>
       </a>
       <p>Mats, bags and racks made for American mahjong, for every game night at your table.</p>
+      <p class="footer-contact">Questions? Email <a href="mailto:support@tilegather.com">support@tilegather.com</a><?php if (tg_chat_enabled()) : ?> or <a href="/contact/" data-open-chat>chat with us</a><?php endif; ?>. We reply within 1 to 2 business days.</p>
     </div>
     <?php
     $cols = ['footer_shop' => 'Shop', 'footer_help' => 'Help', 'footer_learn' => 'Learn'];
