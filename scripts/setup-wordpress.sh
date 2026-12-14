@@ -79,17 +79,28 @@ if ! wp wc shipping_zone list --user=1 --field=name 2>/dev/null | grep -q "US & 
 fi
 
 # Shipping rates (2026-12-14): free on orders of $39 or more, flat $5.99 below that; duties always included.
-ZID=$(wp wc shipping_zone list --user=1 --format=json | php -r '$z=json_decode(stream_get_contents(STDIN),true); foreach($z as $r){ if($r["name"]==="US & Canada"){ echo $r["id"]; break; } }')
-if [ -n "$ZID" ]; then
-  METHODS=$(wp wc shipping_zone_method list "$ZID" --user=1 --format=json)
-  FREE_ID=$(echo "$METHODS" | php -r '$m=json_decode(stream_get_contents(STDIN),true); foreach($m as $r){ if($r["method_id"]==="free_shipping"){ echo $r["instance_id"]; break; } }')
-  FLAT_ID=$(echo "$METHODS" | php -r '$m=json_decode(stream_get_contents(STDIN),true); foreach($m as $r){ if($r["method_id"]==="flat_rate"){ echo $r["instance_id"]; break; } }')
-  [ -n "$FREE_ID" ] && wp wc shipping_zone_method update "$ZID" "$FREE_ID" --user=1 \
-    --settings='{"title":"Free shipping, duties included","requires":"min_amount","min_amount":"39","ignore_discounts":"no"}' >/dev/null
-  [ -z "$FLAT_ID" ] && FLAT_ID=$(wp wc shipping_zone_method create "$ZID" --method_id=flat_rate --user=1 --porcelain)
-  wp wc shipping_zone_method update "$ZID" "$FLAT_ID" --user=1 --order=2 \
-    --settings='{"title":"Standard shipping, duties included","cost":"5.99","tax_status":"none"}' >/dev/null
-fi
+# Settings are written with PHP: `wp wc shipping_zone_method update <zone> <instance>` updates the wrong
+# instance in this WooCommerce version, which left the flat rate at $0 and renamed the free method.
+wp eval '
+$zone = null;
+foreach (WC_Shipping_Zones::get_zones() as $z) { if ($z["zone_name"] === "US & Canada") { $zone = new WC_Shipping_Zone($z["id"]); break; } }
+if (!$zone) return;
+$free = $flat = null;
+foreach ($zone->get_shipping_methods() as $m) {
+  if ($m->id === "free_shipping" && !$free) $free = $m->instance_id;
+  if ($m->id === "flat_rate" && !$flat) $flat = $m->instance_id;
+}
+if (!$free) $free = $zone->add_shipping_method("free_shipping");
+if (!$flat) $flat = $zone->add_shipping_method("flat_rate");
+update_option("woocommerce_free_shipping_{$free}_settings", ["title" => "Free shipping, duties included", "requires" => "min_amount", "min_amount" => "39", "ignore_discounts" => "no"]);
+update_option("woocommerce_flat_rate_{$flat}_settings", ["title" => "Standard shipping, duties included", "tax_status" => "none", "cost" => "5.99"]);
+global $wpdb;
+$t = $wpdb->prefix . "woocommerce_shipping_zone_methods";
+$wpdb->update($t, ["method_order" => 1, "is_enabled" => 1], ["instance_id" => $free]);
+$wpdb->update($t, ["method_order" => 2, "is_enabled" => 1], ["instance_id" => $flat]);
+WC_Cache_Helper::get_transient_version("shipping", true);
+echo "shipping: free #$free (min 39), flat #$flat (5.99)\n";
+'
 
 # --- Pages ---
 # Remove WordPress/WooCommerce sample content first (sample post, sample page, draft privacy page, refund draft).
