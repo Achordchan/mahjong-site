@@ -29,7 +29,7 @@ function tg_breadcrumbs(): void {
 
 function tg_trust_items(): array {
     return [
-        ['truck', 'Free shipping to the US & Canada', 'Duties and import fees included. No surprise charges at the door.'],
+        ['truck', 'Free shipping over $39', 'US & Canada, with duties and import fees included. No surprise charges at the door.'],
         ['return', '30-day returns', 'Not the right fit for your table? Send it back within 30 days.'],
         ['shield', 'Secure checkout', 'Pay with PayPal or any major card through PayPal.'],
     ];

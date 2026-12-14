@@ -15,7 +15,7 @@ $cats = [
       <div class="hero-copy">
         <p class="eyebrow">American mahjong accessories</p>
         <h1 class="hero-title">Set the table for <em>mahj night</em></h1>
-        <p class="hero-lede">Soft, quiet mats, two-in-one racks and printed bags, designed for the American game and shipped free to the US and Canada with duties included.</p>
+        <p class="hero-lede">Soft, quiet mats, two-in-one racks and printed bags, designed for the American game. Duties included, and shipping is free to the US and Canada on orders over $39.</p>
         <div class="hero-cta">
           <a class="btn btn--lg" href="<?php echo esc_url(home_url('/mahjong-mats/')); ?>">Shop mahjong mats</a>
           <a class="btn btn--ghost btn--lg" href="<?php echo esc_url(home_url('/guides/')); ?>">New to mahjong? Start here</a>
@@ -104,7 +104,7 @@ $cats = [
       <h2 class="section-title center">Questions, answered</h2>
       <div class="faq">
         <details><summary>How long does shipping take?</summary><p>Orders ship within 1–3 business days and usually arrive in 8–15 business days in the US and Canada. You'll get a tracking number by email as soon as your order ships.</p></details>
-        <details><summary>Will I pay customs or import fees?</summary><p>No. Duties and import fees are included in the price, and shipping is free to the US and Canada.</p></details>
+        <details><summary>Will I pay customs or import fees?</summary><p>No. Duties and import fees are included in the price. Shipping is free on orders of $39 or more and $5.99 on smaller orders.</p></details>
         <details><summary>What size mat do I need?</summary><p>Most card tables are 34 to 36 inches square. A mat of about 31 inches (80 cm) square covers the playing area and leaves the table edge free for racks.</p></details>
         <details><summary>Do your racks fit American mahjong tiles?</summary><p>Yes. Our racks are 17.5 inches long, the standard length for a 19-stack wall of American tiles. The two-in-one sets also have a pusher arm built in.</p></details>
         <details><summary>Can I return something?</summary><p>Yes, within 30 days of delivery. See our <a href="<?php echo esc_url(home_url('/shipping-returns/')); ?>">shipping &amp; returns policy</a> for details.</p></details>

@@ -42,7 +42,7 @@ opt thumbnail_size_w 400; opt thumbnail_size_h 400
 opt medium_size_w 800;   wp option update medium_size_h 800
 opt large_size_w 1600;   wp option update large_size_h 1600
 
-# --- WooCommerce: USD, sell to US + Canada, no tax (duties included), free shipping ---
+# --- WooCommerce: USD, sell to US + Canada, no tax (duties included), free shipping over $39 ---
 opt woocommerce_store_address "Ships from our partner warehouse"
 opt woocommerce_default_country "CN"
 opt woocommerce_currency "USD"
@@ -76,6 +76,19 @@ if ! wp wc shipping_zone list --user=1 --field=name 2>/dev/null | grep -q "US & 
   wp db query "INSERT INTO $(wp db prefix)woocommerce_shipping_zone_locations (zone_id, location_code, location_type) VALUES ($ZID,'US','country'),($ZID,'CA','country');"
   MID=$(wp wc shipping_zone_method create "$ZID" --method_id=free_shipping --user=1 --porcelain)
   wp wc shipping_zone_method update "$ZID" "$MID" --user=1 --settings='{"title":"Free shipping, duties included"}'
+fi
+
+# Shipping rates (2026-12-14): free on orders of $39 or more, flat $5.99 below that; duties always included.
+ZID=$(wp wc shipping_zone list --user=1 --format=json | php -r '$z=json_decode(stream_get_contents(STDIN),true); foreach($z as $r){ if($r["name"]==="US & Canada"){ echo $r["id"]; break; } }')
+if [ -n "$ZID" ]; then
+  METHODS=$(wp wc shipping_zone_method list "$ZID" --user=1 --format=json)
+  FREE_ID=$(echo "$METHODS" | php -r '$m=json_decode(stream_get_contents(STDIN),true); foreach($m as $r){ if($r["method_id"]==="free_shipping"){ echo $r["instance_id"]; break; } }')
+  FLAT_ID=$(echo "$METHODS" | php -r '$m=json_decode(stream_get_contents(STDIN),true); foreach($m as $r){ if($r["method_id"]==="flat_rate"){ echo $r["instance_id"]; break; } }')
+  [ -n "$FREE_ID" ] && wp wc shipping_zone_method update "$ZID" "$FREE_ID" --user=1 \
+    --settings='{"title":"Free shipping, duties included","requires":"min_amount","min_amount":"39","ignore_discounts":"no"}' >/dev/null
+  [ -z "$FLAT_ID" ] && FLAT_ID=$(wp wc shipping_zone_method create "$ZID" --method_id=flat_rate --user=1 --porcelain)
+  wp wc shipping_zone_method update "$ZID" "$FLAT_ID" --user=1 --order=2 \
+    --settings='{"title":"Standard shipping, duties included","cost":"5.99","tax_status":"none"}' >/dev/null
 fi
 
 # --- Pages ---

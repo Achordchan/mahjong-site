@@ -67,6 +67,16 @@ add_action('woocommerce_before_shop_loop_item_title', function () {
 // Remove the shop page title duplication; we render our own heading in archive header.
 add_filter('woocommerce_show_page_title', '__return_true');
 
+// Shipping: free on orders of $39 or more, flat $5.99 below (set in scripts/setup-wordpress.sh).
+const TG_FREE_SHIPPING_MIN = 39;
+const TG_FLAT_SHIPPING = 5.99;
+
+// When free shipping applies, hide the paid rate so checkout shows one option.
+add_filter('woocommerce_package_rates', function ($rates) {
+    $free = array_filter($rates, fn($r) => $r->get_method_id() === 'free_shipping');
+    return $free ? $free : $rates;
+}, 100);
+
 // Checkout: keep fields lean.
 add_filter('woocommerce_checkout_fields', function ($f) {
     unset($f['billing']['billing_company'], $f['shipping']['shipping_company']);
@@ -75,17 +85,19 @@ add_filter('woocommerce_checkout_fields', function ($f) {
 });
 
 /**
- * Product structured data: brand, free shipping to the US and Canada with
- * delivery times, and the 30-day return policy (see the Shipping & Returns page).
+ * Product structured data: brand, US and Canada shipping (free at $39 or more,
+ * $5.99 below) with delivery times, and the 30-day return policy (see the
+ * Shipping & Returns page).
  */
 add_filter('woocommerce_structured_data_product', function ($markup, $product) {
     $markup['brand'] = ['@type' => 'Brand', 'name' => 'Tilegather'];
     if (empty($markup['offers'])) return $markup;
     $shipping = [];
+    $rate = ((float) $product->get_price() >= TG_FREE_SHIPPING_MIN) ? 0 : TG_FLAT_SHIPPING;
     foreach (['US', 'CA'] as $country) {
         $shipping[] = [
             '@type' => 'OfferShippingDetails',
-            'shippingRate' => ['@type' => 'MonetaryAmount', 'value' => 0, 'currency' => get_woocommerce_currency()],
+            'shippingRate' => ['@type' => 'MonetaryAmount', 'value' => $rate, 'currency' => get_woocommerce_currency()],
             'shippingDestination' => ['@type' => 'DefinedRegion', 'addressCountry' => $country],
             'deliveryTime' => [
                 '@type' => 'ShippingDeliveryTime',

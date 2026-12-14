@@ -8,7 +8,7 @@
 <body <?php body_class(); ?>>
 <?php wp_body_open(); ?>
 <a class="skip-link" href="#main">Skip to content</a>
-<div class="announce">Free shipping to the US &amp; Canada · duties included</div>
+<div class="announce">Free shipping over $39 · US &amp; Canada · duties paid</div>
 <header class="site-header">
   <div class="container header-inner">
     <button class="icon-btn nav-toggle" aria-controls="site-nav" aria-expanded="false" aria-label="Open menu"><?php echo tg_icon('menu'); ?></button>
