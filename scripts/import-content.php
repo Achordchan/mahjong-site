@@ -152,6 +152,15 @@ if (is_file($pfile) && function_exists('wc_get_product')) {
             if (!$aid) { $missing[] = $m[1]; return ''; }
             return wp_get_attachment_image($aid, 'large', false, ['class' => 'tg-detail-img', 'loading' => 'lazy', 'sizes' => '(max-width: 860px) 100vw, 820px']);
         }, file_get_contents('/content/products/' . $d['description_file']));
+        // Detail videos: <video src="img/<file>.mp4" poster="img/<file>.jpg" aria-label="..."></video> becomes a muted,
+        // click-to-play player served from the media library (no autoplay, nothing loads until play).
+        $desc = preg_replace_callback('#<video src="img/([^"]+)" poster="img/([^"]+)"([^>]*)></video>#', function ($m) use (&$missing) {
+            $vid = tg_attachment_by_file($m[1]);
+            $pid = tg_attachment_by_file($m[2]);
+            if (!$vid || !$pid) { $missing[] = $m[1]; return ''; }
+            return '<video class="tg-detail-video" controls muted playsinline preload="none" src="' . esc_url(wp_get_attachment_url($vid))
+                . '" poster="' . esc_url(wp_get_attachment_image_url($pid, 'large')) . '"' . $m[3] . '></video>';
+        }, $desc);
         $product->set_description($desc);
         $product->set_weight($d['weight']);
         [$l, $w, $h] = $d['dimensions'];

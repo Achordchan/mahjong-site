@@ -369,3 +369,4 @@ input:focus, select:focus, textarea:focus { border-color: var(--green); outline:
 .panel .tg-detail-images img.tg-detail-img { max-width: 760px; margin-inline: auto; }
 .woocommerce div.product .woocommerce-tabs .panel .tg-detail-images.pd-grid { grid-template-columns: 1fr 1fr; }
 .panel .tg-detail-images.pd-grid img.tg-detail-img { aspect-ratio: 1 / 1; object-fit: contain; background: #fff; }
+.woocommerce div.product .woocommerce-tabs .panel video.tg-detail-video { display: block; width: 100%; max-width: 760px; height: auto; aspect-ratio: 16 / 9; margin: .5rem auto 2rem; border-radius: 8px; background: #000; }
