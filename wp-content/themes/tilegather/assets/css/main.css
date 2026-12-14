@@ -367,3 +367,5 @@ input:focus, select:focus, textarea:focus { border-color: var(--green); outline:
 .woocommerce-product-details__short-description .pd-short li { position: relative; padding-left: 1.6rem; color: var(--ink); font-size: .97rem; }
 .woocommerce-product-details__short-description .pd-short li::before { content: ""; position: absolute; left: .15rem; top: .42em; width: .8rem; height: .45rem; border-left: 2px solid var(--green); border-bottom: 2px solid var(--green); transform: rotate(-45deg); }
 .panel .tg-detail-images img.tg-detail-img { max-width: 760px; margin-inline: auto; }
+.woocommerce div.product .woocommerce-tabs .panel .tg-detail-images.pd-grid { grid-template-columns: 1fr 1fr; }
+.panel .tg-detail-images.pd-grid img.tg-detail-img { aspect-ratio: 1 / 1; object-fit: contain; background: #fff; }
