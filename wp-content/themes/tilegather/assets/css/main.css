@@ -410,7 +410,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--green); outline:
 .holiday-note__media:hover { transform: rotate(-1deg) translateY(-2px); }
 .holiday-note__media img { border-radius: 6px; width: 100%; height: auto; }
 .tg-garland--corner { position: absolute; width: 190px; opacity: .55; }
-.tg-garland--tl { top: 12px; left: -28px; transform: rotate(-12deg); }
+.tg-garland--tl { top: -14px; left: -34px; transform: rotate(-12deg); }
 .tg-garland--br { bottom: 10px; right: -30px; transform: rotate(168deg); }
 
 .tg-holiday-delivery { display: flex; gap: .65rem; align-items: flex-start; background: #e8eee6; color: #1c3a30; border-radius: 12px; padding: .8rem 1rem; margin: .8rem 0 1.1rem; font-size: .92rem; line-height: 1.45; }
@@ -426,7 +426,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--green); outline:
   .holiday-note { grid-template-columns: 1fr; }
   .holiday-note__media { order: -1; max-width: 420px; margin: 0 auto; width: 92%; }
   .tg-garland--br { display: none; }
-  .tg-garland--tl { width: 140px; top: 6px; left: -24px; }
+  .tg-garland--tl { width: 140px; top: -12px; left: -28px; }
 }
 @media (max-width: 560px) {
   .announce-star { margin: 0 .35em; }
