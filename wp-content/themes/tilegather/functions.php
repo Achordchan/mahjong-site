@@ -7,6 +7,7 @@ require __DIR__ . '/inc/woocommerce.php';
 require __DIR__ . '/inc/template-tags.php';
 require __DIR__ . '/inc/term-content.php';
 require __DIR__ . '/inc/chat.php';
+require __DIR__ . '/inc/holiday.php';
 
 add_action('after_setup_theme', function () {
     add_theme_support('title-tag');

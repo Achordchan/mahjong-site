@@ -1,15 +1,40 @@
 <?php
 get_header();
 $img = get_template_directory_uri() . '/assets/img/';
+$hol = tg_holiday() ? tg_holiday_copy() : null;
 $cats = [
     ['mahjong-mats', 'Mahjong Mats', 'Quiet, cushioned play surfaces sized for a four-player table.', 'cat-mats.webp'],
     ['mahjong-bags', 'Mahjong Bags', 'Tote sets, velvet bags and drawstring rack bags that carry the whole game.', 'cat-bags.webp'],
     ['mahjong-racks', 'Racks & Pushers', 'Sturdy two-in-one racks that build and push your wall.', 'cat-racks.webp'],
     ['mahjong-gifts', 'Gifts', 'Ready-to-give sets for the mahj player in your life.', 'cat-gifts.webp'],
 ];
+if ($hol && tg_holiday_phase() === 'christmas') {
+    $gift_lines = ['For the friend who always hosts.', 'For the one who brings everything.', 'For the regulars at the table.', 'Little extras for your mahj friends.'];
+    foreach ($cats as $i => $c) $cats[$i][2] = $gift_lines[$i];
+}
 ?>
 <main id="main" class="site-main">
 
+  <?php if ($hol) : ?>
+  <section class="hero hero--holiday">
+    <div class="container hero-grid">
+      <div class="hero-copy">
+        <?php if (tg_holiday_phase() === 'christmas') echo tg_holiday_garland('light', 'tg-garland--hero'); ?>
+        <p class="eyebrow"><?php echo esc_html($hol['eyebrow']); ?></p>
+        <h1 class="hero-title"><?php echo wp_kses_post($hol['title']); ?></h1>
+        <p class="hero-lede"><?php echo esc_html($hol['lede']); ?></p>
+        <div class="hero-cta">
+          <a class="btn btn--lg" href="<?php echo esc_url($hol['cta_url']); ?>"><?php echo esc_html($hol['cta']); ?></a>
+          <a class="btn btn--ghost btn--lg" href="<?php echo esc_url($hol['cta2_url']); ?>"<?php echo str_ends_with($hol['cta2_url'], '.pdf') ? ' target="_blank" rel="noopener"' : ''; ?>><?php echo esc_html($hol['cta2']); ?></a>
+        </div>
+      </div>
+      <figure class="hero-media">
+        <img src="<?php echo esc_url($img . 'hero-holiday.webp'); ?>" width="1500" height="1000" alt="Illustration: a mahjong table set for an evening with friends in a living room with evergreen, candles and warm holiday lights" fetchpriority="high" decoding="async">
+        <figcaption class="hero-caption">AI-generated illustration</figcaption>
+      </figure>
+    </div>
+  </section>
+  <?php else : ?>
   <section class="hero">
     <div class="container hero-grid">
       <div class="hero-copy">
@@ -27,6 +52,8 @@ $cats = [
     </div>
   </section>
 
+  <?php endif; ?>
+
   <section class="trust-bar" aria-label="Why shop with us">
     <div class="container trust-grid">
       <?php foreach (tg_trust_items() as [$icon, $title, $text]) : ?>
@@ -38,7 +65,7 @@ $cats = [
   <section class="section">
     <div class="container">
       <div class="section-head">
-        <h2 class="section-title">Shop by category</h2>
+        <h2 class="section-title"><?php echo esc_html($hol['cats_title'] ?? 'Shop by category'); ?></h2>
       </div>
       <div class="cat-grid">
         <?php foreach ($cats as [$slug, $name, $blurb, $file]) : ?>
@@ -57,7 +84,7 @@ $cats = [
     <section class="section section--tint">
       <div class="container">
         <div class="section-head">
-          <h2 class="section-title">Table favorites</h2>
+          <h2 class="section-title"><?php echo esc_html($hol['picks_title'] ?? 'Table favorites'); ?></h2>
           <a class="link-arrow" href="<?php echo esc_url(wc_get_page_permalink('shop')); ?>">Shop all <?php echo tg_icon('arrow'); ?></a>
         </div>
         <div class="woocommerce">
@@ -72,6 +99,30 @@ $cats = [
       </div>
     </section>
   <?php endif; endif; ?>
+
+  <?php if ($hol && tg_holiday_phase() === 'christmas') : ?>
+  <section class="section holiday-note-wrap">
+    <div class="container">
+      <div class="holiday-note">
+        <?php echo tg_holiday_garland('dark', 'tg-garland--corner tg-garland--tl'); ?>
+        <?php echo tg_holiday_garland('dark', 'tg-garland--corner tg-garland--br'); ?>
+        <div class="holiday-note__copy">
+          
+          <p class="eyebrow">A Christmas invitation</p>
+          <h2 class="section-title">Save them a seat at <em>mahj night</em></h2>
+          <p>Print a little invitation to give on Christmas Day. Write what you picked out and what you’ll bring to the table. Their gift is expected to arrive in January, so you can pick a night together once it’s here.</p>
+          <div class="holiday-note__cta">
+            <a class="btn btn--lg" href="<?php echo esc_url(tg_holiday_note_url()); ?>" target="_blank" rel="noopener">Download free invitation (PDF)</a>
+            <span class="holiday-note__fine">Free to print · two per US Letter page · no email needed</span>
+          </div>
+        </div>
+        <a class="holiday-note__media" href="<?php echo esc_url(tg_holiday_note_url()); ?>" target="_blank" rel="noopener" aria-label="Open the printable gift note">
+          <img src="<?php echo esc_url(tg_holiday_note_preview()); ?>" width="1100" height="685" alt="The printable Tilegather gift note: Save me a seat at mahj night, with lines for a name, the gift and a note" loading="lazy" decoding="async">
+        </a>
+      </div>
+    </div>
+  </section>
+  <?php endif; ?>
 
   <section class="section">
     <div class="container story">
@@ -103,6 +154,9 @@ $cats = [
     <div class="container container--narrow">
       <h2 class="section-title center">Questions, answered</h2>
       <div class="faq">
+        <?php if ($hol) : ?>
+        <details open><summary><?php echo tg_holiday_phase() === 'christmas' ? 'Will my order arrive by Christmas?' : 'When will my order arrive?'; ?></summary><p><?php if (tg_holiday_phase() === 'christmas') : ?>No. Orders placed now are expected to arrive in January. They ship within 1–3 business days and take about 8–15 business days to reach the US and Canada. If it’s a gift, <a href="<?php echo esc_url(tg_holiday_note_url()); ?>" target="_blank" rel="noopener">print our free gift note</a> to give on Christmas Day.<?php else : ?>Orders placed now are expected to arrive in January. They ship within 1–3 business days and take about 8–15 business days to reach the US and Canada, with tracking by email.<?php endif; ?></p></details>
+        <?php endif; ?>
         <details><summary>How long does shipping take?</summary><p>Orders ship within 1–3 business days and usually arrive in 8–15 business days in the US and Canada. You'll get a tracking number by email as soon as your order ships.</p></details>
         <details><summary>Will I pay customs or import fees?</summary><p>No. Duties and import fees are included in the price. Shipping is free on orders of $39 or more and $5.99 on smaller orders.</p></details>
         <details><summary>What size mat do I need?</summary><p>Most card tables are 34 to 36 inches square. A mat of about 31 inches (80 cm) square covers the playing area and leaves the table edge free for racks.</p></details>

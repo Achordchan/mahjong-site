@@ -374,3 +374,65 @@ input:focus, select:focus, textarea:focus { border-color: var(--green); outline:
 /* Free gift in cart */
 .tg-gift-tag { display: inline-block; margin-left: .4rem; padding: .1rem .45rem; border-radius: 999px; background: #e8f0ea; color: #1f4d3a; font-size: .75rem; font-weight: 600; vertical-align: middle; }
 .tg-gift-note { margin: 0 0 1rem; padding: .6rem .9rem; border-radius: 8px; background: #f3efe6; font-size: .95rem; }
+
+/* ==========================================================================
+   Holiday 2026 (inc/holiday.php). Everything below only applies while
+   body.tg-holiday is set; it switches off by itself on 2027-01-04.
+   ========================================================================== */
+.tg-holiday { --cranberry: #96383f; --champagne: #b99a61; --evergreen: #153d32; }
+.tg-holiday .announce--holiday { background: var(--evergreen); }
+.announce--holiday a { color: #fff; text-decoration: underline; text-decoration-color: rgba(216, 189, 134, .8); text-underline-offset: 3px; }
+.announce--holiday a:hover { color: #f3e3c3; }
+.announce-star { color: #d8bd86; margin: 0 .55em; font-size: .8em; }
+.tg-holiday .site-nav a[href*="mahjong-gifts"] { color: var(--cranberry); }
+
+.hero--holiday { background: radial-gradient(900px 420px at 88% 0%, #f1dcc9 0%, transparent 62%), #f8f2e6; }
+.hero--holiday .eyebrow { color: var(--cranberry); }
+.hero--holiday .hero-media { border-radius: 28px; outline: 1px solid var(--champagne); outline-offset: 6px; overflow: hidden; position: relative; }
+.hero-caption { position: absolute; right: 12px; bottom: 10px; margin: 0; font-size: .72rem; line-height: 1; padding: .35rem .55rem; border-radius: 999px; background: rgba(28, 41, 37, .55); color: #fff; letter-spacing: .02em; }
+.tg-garland { display: block; pointer-events: none; height: auto; }
+.tg-garland--hero { width: 200px; margin: 0 0 .9rem -6px; }
+
+.tg-holiday--christmas .section--tint { background: #f3e9d8; }
+
+.holiday-note-wrap { padding-top: clamp(2.5rem, 6vw, 4.5rem); padding-bottom: clamp(2.5rem, 6vw, 4.5rem); }
+.holiday-note { position: relative; display: grid; grid-template-columns: 1fr 1fr; gap: clamp(1.5rem, 4vw, 3.5rem); align-items: center; background: #1b4538; color: #efe9dc; border-radius: 22px; padding: clamp(2.2rem, 5vw, 4rem); overflow: hidden; }
+.holiday-note .eyebrow { color: #d8bd86; }
+.holiday-note .section-title { color: #fbf6ec; margin-bottom: .7rem; }
+.holiday-note .section-title em { color: #d8bd86; font-style: italic; font-weight: 500; }
+.holiday-note p { color: #dfe6df; max-width: 32em; }
+.holiday-note .btn { background: #fbf6ec; border-color: #fbf6ec; color: #153d32; }
+.holiday-note .btn:hover { background: #fff; border-color: #fff; color: #153d32; }
+.holiday-note__copy { position: relative; z-index: 1; }
+.holiday-note__cta { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; margin-top: 1.4rem; }
+.holiday-note__fine { font-size: .85rem; color: #b9c8bd; }
+.holiday-note__media { position: relative; z-index: 1; display: block; transform: rotate(-2.5deg); border-radius: 6px; box-shadow: 0 2px 4px rgba(0,0,0,.18), 0 18px 40px rgba(0,0,0,.28); background: #fff; transition: transform .2s; }
+.holiday-note__media:hover { transform: rotate(-1deg) translateY(-2px); }
+.holiday-note__media img { border-radius: 6px; width: 100%; height: auto; }
+.tg-garland--corner { position: absolute; width: 190px; opacity: .55; }
+.tg-garland--tl { top: 12px; left: -28px; transform: rotate(-12deg); }
+.tg-garland--br { bottom: 10px; right: -30px; transform: rotate(168deg); }
+
+.tg-holiday-delivery { display: flex; gap: .65rem; align-items: flex-start; background: #e8eee6; color: #1c3a30; border-radius: 12px; padding: .8rem 1rem; margin: .8rem 0 1.1rem; font-size: .92rem; line-height: 1.45; }
+.tg-holiday-delivery p { margin: 0; }
+.tg-holiday-delivery strong { font-weight: 700; color: #153d32; }
+.tg-holiday-delivery a { color: #153d32; font-weight: 600; }
+.tg-hd-icon { flex: none; width: 20px; height: 20px; margin-top: 1px; color: #96383f; }
+.tg-holiday-delivery--cart { margin: 0 0 1.25rem; }
+
+@media (max-width: 860px) {
+  .tg-garland--hero { width: 150px; margin-bottom: .6rem; }
+  .hero--holiday .hero-media { outline-offset: 4px; border-radius: 20px; }
+  .holiday-note { grid-template-columns: 1fr; }
+  .holiday-note__media { order: -1; max-width: 420px; margin: 0 auto; width: 92%; }
+  .tg-garland--br { display: none; }
+  .tg-garland--tl { width: 140px; top: 6px; left: -24px; }
+}
+@media (max-width: 560px) {
+  .announce-star { margin: 0 .35em; }
+  .holiday-note { border-radius: 18px; padding: 1.8rem 1.25rem 1.9rem; }
+  .holiday-note__cta .btn { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) { .holiday-note__media, .holiday-note__media:hover { transform: rotate(-2.5deg); } }
+.hero--holiday .hero-media { aspect-ratio: 3 / 2; }
+@media (max-width: 860px) { .hero--holiday .hero-media { aspect-ratio: 4 / 3; } .hero--holiday .hero-media img { object-position: 72% 50%; } }
