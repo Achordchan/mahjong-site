@@ -116,8 +116,8 @@ if ($hol && tg_holiday_phase() === 'christmas') {
             <span class="holiday-note__fine">Free to print · two per US Letter page · no email needed</span>
           </div>
         </div>
-        <a class="holiday-note__media" href="<?php echo esc_url(tg_holiday_note_url()); ?>" target="_blank" rel="noopener" aria-label="Open the printable gift note">
-          <img src="<?php echo esc_url(tg_holiday_note_preview()); ?>" width="1100" height="685" alt="The printable Tilegather gift note: Save me a seat at mahj night, with lines for a name, the gift and a note" loading="lazy" decoding="async">
+        <a class="holiday-note__media" href="<?php echo esc_url(tg_holiday_note_url()); ?>" target="_blank" rel="noopener" aria-label="Open the printable invitation">
+          <img src="<?php echo esc_url(tg_holiday_note_preview()); ?>" width="1100" height="685" alt="The printable Tilegather invitation: Save me a seat at mahj night, with lines for a name, the gift and a note" loading="lazy" decoding="async">
         </a>
       </div>
     </div>
@@ -155,7 +155,7 @@ if ($hol && tg_holiday_phase() === 'christmas') {
       <h2 class="section-title center">Questions, answered</h2>
       <div class="faq">
         <?php if ($hol) : ?>
-        <details open><summary><?php echo tg_holiday_phase() === 'christmas' ? 'Will my order arrive by Christmas?' : 'When will my order arrive?'; ?></summary><p><?php if (tg_holiday_phase() === 'christmas') : ?>No. Orders placed now are expected to arrive in January. They ship within 1–3 business days and take about 8–15 business days to reach the US and Canada. If it’s a gift, <a href="<?php echo esc_url(tg_holiday_note_url()); ?>" target="_blank" rel="noopener">print our free gift note</a> to give on Christmas Day.<?php else : ?>Orders placed now are expected to arrive in January. They ship within 1–3 business days and take about 8–15 business days to reach the US and Canada, with tracking by email.<?php endif; ?></p></details>
+        <details open><summary><?php echo tg_holiday_phase() === 'christmas' ? 'Will my order arrive by Christmas?' : 'When will my order arrive?'; ?></summary><p><?php if (tg_holiday_phase() === 'christmas') : ?>No. Orders placed now are expected to arrive in January. They ship within 1–3 business days and take about 8–15 business days to reach the US and Canada. If it’s a gift, <a href="<?php echo esc_url(tg_holiday_note_url()); ?>" target="_blank" rel="noopener">print our free invitation</a> to give on Christmas Day.<?php else : ?>Orders placed now are expected to arrive in January. They ship within 1–3 business days and take about 8–15 business days to reach the US and Canada, with tracking by email.<?php endif; ?></p></details>
         <?php endif; ?>
         <details><summary>How long does shipping take?</summary><p>Orders ship within 1–3 business days and usually arrive in 8–15 business days in the US and Canada. You'll get a tracking number by email as soon as your order ships.</p></details>
         <details><summary>Will I pay customs or import fees?</summary><p>No. Duties and import fees are included in the price. Shipping is free on orders of $39 or more and $5.99 on smaller orders.</p></details>

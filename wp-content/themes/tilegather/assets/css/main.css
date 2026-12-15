@@ -436,3 +436,12 @@ input:focus, select:focus, textarea:focus { border-color: var(--green); outline:
 @media (prefers-reduced-motion: reduce) { .holiday-note__media, .holiday-note__media:hover { transform: rotate(-2.5deg); } }
 .hero--holiday .hero-media { aspect-ratio: 3 / 2; }
 @media (max-width: 860px) { .hero--holiday .hero-media { aspect-ratio: 4 / 3; } .hero--holiday .hero-media img { object-position: 72% 50%; } }
+.tg-holiday .hero-title, .holiday-note .section-title { text-wrap: balance; }
+.tg-holiday .hero-title em, .holiday-note .section-title em { white-space: nowrap; }
+@media (max-width: 560px) {
+  .announce--holiday { font-size: .75rem; line-height: 1.5; padding-inline: 10px; }
+  .announce--holiday .announce-opt { display: none; }
+  .hero--holiday .hero-media { aspect-ratio: 16 / 10; }
+  .hero--holiday .hero-grid { gap: 1.5rem; }
+  .hero--holiday .hero-lede { font-size: 1rem; line-height: 1.5; }
+}

@@ -62,10 +62,10 @@ function tg_holiday_copy(): array {
         ];
     }
     return [
-        'announce'    => 'January delivery expected <span class="announce-star" aria-hidden="true">✦</span> <a href="' . esc_url($note) . '" target="_blank" rel="noopener">Print a free Christmas invitation</a>',
+        'announce'    => 'January delivery expected <span class="announce-star" aria-hidden="true">✦</span> <a href="' . esc_url($note) . '" target="_blank" rel="noopener">Print a free <span class="announce-opt">Christmas </span>invitation</a>',
         'eyebrow'     => 'The Christmas edit',
         'title'       => 'A new year of <em>mahj nights</em>',
-        'lede'        => 'Give your favorite mahj friends something to look forward to. Quiet mats, printed bags and two-in-one racks, with delivery expected in January, plus a free printable invitation to give on Christmas Day.',
+        'lede'        => 'Gift a quiet mat, a printed bag or two-in-one racks. Delivery is expected in January, so print a free invitation to give on Christmas Day.',
         'cta'         => 'Shop mahjong gifts',
         'cta_url'     => home_url('/mahjong-gifts/'),
         'cta2'        => 'Print a free invitation',
@@ -92,7 +92,7 @@ function tg_holiday_delivery_html(string $context = 'pdp'): string {
         $text  = 'Giving it as a gift? <a href="' . esc_url(tg_holiday_note_url()) . '" target="_blank" rel="noopener">Print a free invitation</a> to give on the day.';
     } else {
         $title = 'Delivery is expected in January.';
-        $text  = 'Your order won’t arrive by Christmas. <a href="' . esc_url(tg_holiday_note_url()) . '" target="_blank" rel="noopener">Print a free gift note</a> to give on the day.';
+        $text  = 'Your order won’t arrive by Christmas. <a href="' . esc_url(tg_holiday_note_url()) . '" target="_blank" rel="noopener">Print a free invitation</a> to give on the day.';
     }
     return '<div class="tg-holiday-delivery tg-holiday-delivery--' . esc_attr($context) . '">' . $icon
         . '<p><strong>' . esc_html($title) . '</strong> <span>' . wp_kses_post($text) . '</span></p></div>';
