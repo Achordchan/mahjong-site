@@ -118,6 +118,18 @@ mv .deploy-pending.tmp .deploy-pending
 has() { grep -qx "$1" .deploy-pending; }
 log "to apply: $(tr '\n' ' ' < .deploy-pending)"
 
+# From here on production changes. Any failure (compose, setup, import, page check) prints how to get back to the
+# last successful deploy, then keeps its exit status.
+on_exit() {
+  local rc=$?
+  [ "$rc" = 0 ] && return 0
+  log "ERROR: deploy failed (exit $rc). Pending steps stay in .deploy-pending and are retried by the next deploy."
+  log "Roll back the code with: cd $APP_DIR && git reset --hard $BASE && docker compose up -d && docker compose up -d --force-recreate --no-deps caddy wordpress"
+  log "Database from before this change (kept until a deploy succeeds): $APP_DIR/$ROLLBACK_DUMP"
+  exit "$rc"
+}
+trap on_exit EXIT
+
 git merge --ff-only --quiet "$NEW"
 if [ "$(git rev-parse HEAD)" != "$NEW" ]; then log "ERROR: checkout is not at ${NEW:0:7} after the update"; exit 1; fi
 
@@ -165,15 +177,9 @@ check_page() {
 }
 ok=yes
 for path in / /shop/ /guides/; do check_page "$path" || { ok=no; break; }; done
-if [ "$ok" != yes ]; then
-  # Roll back to the last successful deploy (not the checkout's previous commit, which may itself be a failed one),
-  # recreating the containers whose single-file config mounts would otherwise keep the bad file.
-  ROLLBACK="cd $APP_DIR && git reset --hard $BASE && docker compose up -d && docker compose up -d --force-recreate --no-deps caddy wordpress"
-  log "ERROR: page check failed. Roll back the code with: $ROLLBACK"
-  log "Database from before this change (kept until a deploy succeeds): $APP_DIR/$ROLLBACK_DUMP"
-  exit 1
-fi
+if [ "$ok" != yes ]; then exit 1; fi
 echo "$NEW" > .deployed-commit.tmp
 mv .deployed-commit.tmp .deployed-commit
 rm -f .deploy-pending .rollback-dump
+trap - EXIT
 log "deployed $(git log -1 --format='%h %s') (/, /shop/, /guides/ return 200)"
