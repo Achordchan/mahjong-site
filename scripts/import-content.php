@@ -30,10 +30,18 @@ foreach ($tg_do('categories') ? glob("$dir/*.json") : [] as $file) {
     $d = json_decode(file_get_contents($file), true);
     if (!is_array($d) || empty($d['slug'])) { tg_warn("skip $file: invalid JSON or no slug"); continue; }
     $parent = 0;
-    if (!empty($d['parent'])) { $p = get_term_by('slug', $d['parent'], 'product_cat'); $parent = $p ? $p->term_id : 0; }
+    if (!empty($d['parent'])) {
+        $p = get_term_by('slug', $d['parent'], 'product_cat');
+        if (!$p) { tg_warn("category {$d['slug']}: parent {$d['parent']} not found"); continue; }
+        $parent = $p->term_id;
+    }
     $term = get_term_by('slug', $d['slug'], 'product_cat');
     $args = ['name' => $d['name'], 'slug' => $d['slug'], 'description' => $d['intro'] ?? '', 'parent' => $parent];
-    if ($term) { wp_update_term($term->term_id, 'product_cat', $args); $id = $term->term_id; }
+    if ($term) {
+        $r = wp_update_term($term->term_id, 'product_cat', $args);
+        if (is_wp_error($r)) { tg_warn("category {$d['slug']}: " . $r->get_error_message()); continue; }
+        $id = $term->term_id;
+    }
     else { $r = wp_insert_term($d['name'], 'product_cat', $args); if (is_wp_error($r)) { tg_warn($r->get_error_message()); continue; } $id = $r['term_id']; }
     $html = "$dir/{$d['slug']}.html";
     if (is_file($html)) update_term_meta($id, 'tg_bottom_content', file_get_contents($html));
@@ -43,7 +51,8 @@ foreach ($tg_do('categories') ? glob("$dir/*.json") : [] as $file) {
             'wpseo_title' => $d['seo_title'] ?? '',
             'wpseo_desc'  => $d['meta_description'] ?? '',
         ]);
-        wp_update_term($id, 'product_cat', ['description' => $d['intro'] ?? '']);
+        $r = wp_update_term($id, 'product_cat', ['description' => $d['intro'] ?? '']);
+        if (is_wp_error($r)) { tg_warn("category {$d['slug']} SEO re-save: " . $r->get_error_message()); continue; }
     }
     WP_CLI::success("{$d['slug']} (#$id)");
 }
@@ -63,7 +72,8 @@ foreach ($page_meta as $slug => $m) {
     if (!$page) { tg_warn("no page /$slug/ for meta"); continue; }
     update_post_meta($page->ID, '_yoast_wpseo_title', $m['seo_title'] ?? '');
     update_post_meta($page->ID, '_yoast_wpseo_metadesc', $m['meta_description'] ?? '');
-    wp_update_post(['ID' => $page->ID]); // re-save so Yoast refreshes its indexable
+    $r = wp_update_post(['ID' => $page->ID], true); // re-save so Yoast refreshes its indexable
+    if (is_wp_error($r)) tg_warn("page /$slug/ meta re-save: " . $r->get_error_message());
 }
 // Posts: /content/posts/<slug>.json (title, excerpt, seo_title, meta_description, category, image, image_alt, date)
 // plus <slug>.html (post body). Creates or updates the post with that slug and publishes it.
@@ -148,8 +158,19 @@ function tg_attachment_by_file($file) {
     return (int) $id;
 }
 $pfile = '/content/products/products.json';
-$products = $tg_do('products') ? tg_json($pfile) : [];
-if ($products && function_exists('wc_get_product')) {
+$products = [];
+if ($tg_do('products')) {
+    if (!function_exists('wc_get_product')) WP_CLI::error('products section requested but WooCommerce is not active');
+    if (!is_file($pfile)) WP_CLI::error("products section requested but $pfile is missing");
+    $products = tg_json($pfile);
+    if (!array_is_list($products)) { tg_warn("$pfile must be a JSON list of products"); $products = []; }
+    foreach ($products as $i => $d) {
+        if (!is_array($d) || empty($d['sku']) || empty($d['name']) || empty($d['description_file'])) {
+            tg_warn("$pfile item $i: missing sku, name or description_file"); $products = []; break;
+        }
+    }
+}
+if ($products) {
     foreach ($products as $d) {
         $id = wc_get_product_id_by_sku($d['sku']);
         $variable = !empty($d['variations']);

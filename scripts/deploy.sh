@@ -121,7 +121,10 @@ while [ $i -lt 12 ]; do
   i=$((i + 1)); sleep 5
 done
 if [ "$code" != 200 ]; then
-  log "ERROR: home page returned $code after deploy. Roll back code with: cd $APP_DIR && git reset --hard $OLD && docker compose up -d"
+  ROLLBACK="cd $APP_DIR && git reset --hard $OLD && docker compose up -d"
+  if [ ${#RECREATE[@]} -gt 0 ]; then ROLLBACK="$ROLLBACK && docker compose up -d --force-recreate --no-deps ${RECREATE[*]}"; fi
+  log "ERROR: home page returned $code after deploy. Roll back the code with: $ROLLBACK"
+  log "(database backup from before this deploy: the newest backups/db-predeploy-*.sql.gz)"
   exit 1
 fi
 echo "$NEW" > .deployed-commit.tmp && mv .deployed-commit.tmp .deployed-commit

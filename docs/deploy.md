@@ -83,4 +83,10 @@ are bind-mounted, so a pull is enough for PHP/CSS changes; opcache picks them up
 
 ## Rollback
 
-`docker compose down` (volumes stay), remove `/etc/nginx/sites-enabled/tilegather.com`, `nginx -t && systemctl reload nginx`.
+A bad deploy: on the server, `git reset --hard <previous commit>` in `/opt/tilegather`, `docker compose up -d`, and
+`docker compose up -d --force-recreate --no-deps caddy wordpress` if `caddy/` or `php/` changed (single-file mounts
+keep the old file otherwise). The failed deploy prints this command with the right commit. The database from just
+before the deploy is the newest `backups/db-predeploy-*.sql.gz`. Then revert the commit on `main` so the next deploy
+does not bring it back.
+
+Removing the site entirely: `docker compose down` (volumes stay), remove `/etc/nginx/sites-enabled/tilegather.com`, `nginx -t && systemctl reload nginx`.
