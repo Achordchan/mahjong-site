@@ -62,10 +62,10 @@ function tg_holiday_copy(): array {
         ];
     }
     return [
-        'announce'    => 'January delivery expected <span class="announce-star" aria-hidden="true">✦</span> <a href="' . esc_url($note) . '" target="_blank" rel="noopener">Print a free <span class="announce-opt">Christmas </span>invitation</a>',
+        'announce'    => 'Gift it for Christmas: <a href="' . esc_url($note) . '" target="_blank" rel="noopener">print a free invitation</a><span class="announce-opt"> to give on the day</span> <span class="announce-star" aria-hidden="true">✦</span> January delivery expected',
         'eyebrow'     => 'The Christmas edit',
         'title'       => 'A new year of <em>mahj nights</em>',
-        'lede'        => 'Gift a quiet mat, a printed bag or two-in-one racks. Delivery is expected in January, so print a free invitation to give on Christmas Day.',
+        'lede'        => 'Gift a quiet mat, a printed bag or two-in-one racks. Print a free invitation to give on Christmas Day; the gift is expected to arrive in January.',
         'cta'         => 'Shop mahjong gifts',
         'cta_url'     => home_url('/mahjong-gifts/'),
         'cta2'        => 'Print a free invitation',
@@ -87,12 +87,11 @@ function tg_holiday_delivery_html(string $context = 'pdp'): string {
     if (tg_holiday_phase() === 'newyear') {
         $title = 'Estimated delivery: January';
         $text  = 'Ships in 1–3 business days, then about 8–15 business days to the US and Canada.';
-    } elseif ($context === 'cart') {
-        $title = 'Your order won’t arrive by Christmas. Delivery is expected in January.';
-        $text  = 'Giving it as a gift? <a href="' . esc_url(tg_holiday_note_url()) . '" target="_blank" rel="noopener">Print a free invitation</a> to give on the day.';
     } else {
-        $title = 'Delivery is expected in January.';
-        $text  = 'Your order won’t arrive by Christmas. <a href="' . esc_url(tg_holiday_note_url()) . '" target="_blank" rel="noopener">Print a free invitation</a> to give on the day.';
+        // Christmas: lead with the gift, keep the delivery month stated plainly (no "won't arrive" framing).
+        $title = $context === 'cart' ? 'Shopping for Christmas?' : 'Giving it for Christmas?';
+        $text  = '<a href="' . esc_url(tg_holiday_note_url()) . '" target="_blank" rel="noopener">Print a free invitation</a> to give on the day. Delivery is expected in January.';
+        $icon  = '<svg class="tg-hd-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="9" width="17" height="11.5" rx="1.5"/><path d="M2.5 9h19M12 9v11.5M12 9c-1.5-3.5-5.5-4.5-6-2s3 2 6 2zM12 9c1.5-3.5 5.5-4.5 6-2s-3 2-6 2z"/></svg>';
     }
     return '<div class="tg-holiday-delivery tg-holiday-delivery--' . esc_attr($context) . '">' . $icon
         . '<p><strong>' . esc_html($title) . '</strong> <span>' . wp_kses_post($text) . '</span></p></div>';
