@@ -8,6 +8,9 @@
  * (scripts/deploy.sh passes the sections whose content changed); no arguments imports everything.
  * The repository is the source of truth for what it imports: a section's import overwrites admin edits to the
  * same items (product names, prices, publish status, variations). Existing stock status is kept.
+ * It only creates and updates: removing a file from the repository (including reverting a commit, after a failed
+ * deploy or otherwise) does not unpublish or delete what it imported. Retract content in WordPress admin, or undo
+ * a failed deploy with the database dump that scripts/deploy.sh names when it fails.
  */
 $tg_sections = !empty($args) ? $args : ['categories', 'pages', 'posts', 'products'];
 foreach ($tg_sections as $s) {
@@ -66,39 +69,6 @@ function tg_product_problem($d, $dir) {
     }
     return '';
 }
-// Records this import creates are listed in the tg_import_created option until scripts/deploy.sh reports a
-// successful deploy (wp option delete tg_import_created). If a deploy fails and a later commit removes their source
-// (for example a revert), the next import moves them to the trash instead of leaving them published.
-function tg_note_created($kind, $key, $id) {
-    $list = get_option('tg_import_created', []);
-    $list[] = ['kind' => $kind, 'key' => $key, 'id' => (int) $id];
-    update_option('tg_import_created', $list, false);
-}
-// Call it only with the complete set of source keys for $kind (every source file read and valid): a key missing
-// because its source failed validation would otherwise remove a record whose source still exists.
-// Idempotent: a record already gone (or already in the trash) counts as removed, and the list is saved after each
-// removal, so an interrupted run never leaves an entry that fails on every retry.
-function tg_reconcile_created($kind, $current_keys) {
-    $list = get_option('tg_import_created', []);
-    if (!is_array($list) || !$list) return;
-    foreach ($list as $i => $e) {
-        if (($e['kind'] ?? '') !== $kind || in_array($e['key'] ?? null, $current_keys, true)) continue;
-        if ($kind === 'category') {
-            $gone = !term_exists((int) $e['id'], 'product_cat');
-            $r = $gone ? true : wp_delete_term((int) $e['id'], 'product_cat');
-        } else {
-            $post = get_post((int) $e['id']);
-            $gone = !$post || $post->post_status === 'trash';
-            $r = $gone ? true : wp_trash_post((int) $e['id']);
-        }
-        if (!$r || is_wp_error($r)) { tg_warn("could not remove $kind {$e['key']} (#{$e['id']}) created by a failed deploy"); continue; }
-        if (!$gone) WP_CLI::log("removed $kind {$e['key']} (#{$e['id']}): created by a failed deploy, no longer in the repository");
-        unset($list[$i]);
-        if (!update_option('tg_import_created', array_values($list), false) && get_option('tg_import_created') != array_values($list)) {
-            tg_warn('could not update tg_import_created'); return;
-        }
-    }
-}
 // Optional JSON file: missing -> [], present but not a JSON object/array -> counted failure and [].
 function tg_json($file) {
     if (!is_file($file)) return [];
@@ -108,16 +78,14 @@ function tg_json($file) {
 }
 $dir = '/content/categories';
 // Parents first: a category whose parent does not exist yet waits for a later pass, so file order does not matter.
-$cats = []; $cats_invalid = 0;
+$cats = [];
 foreach ($tg_do('categories') ? glob("$dir/*.json") : [] as $file) {
     $d = json_decode(file_get_contents($file), true);
     if (!is_array($d) || !is_string($d['slug'] ?? null) || $d['slug'] === '' || !is_string($d['name'] ?? null) || trim($d['name']) === '') {
-        tg_warn("skip $file: invalid JSON, no slug or no name"); $cats_invalid++; continue;
+        tg_warn("skip $file: invalid JSON, no slug or no name"); continue;
     }
     $cats[] = $d;
 }
-// Removing a category also drops its product links, so do it only when every category source is valid.
-if ($tg_do('categories') && !$cats_invalid) tg_reconcile_created('category', array_column($cats, 'slug'));
 $ordered = [];
 while ($cats) {
     $known = array_column($ordered, 'slug');
@@ -148,7 +116,6 @@ foreach ($ordered as $d) {
         $r = wp_insert_term($d['name'], 'product_cat', $args);
         if (is_wp_error($r)) { tg_warn($r->get_error_message()); continue; }
         $id = $r['term_id'];
-        tg_note_created('category', $d['slug'], $id);
     }
     $html = "$dir/{$d['slug']}.html";
     if (is_file($html)) update_term_meta($id, 'tg_bottom_content', file_get_contents($html));
@@ -189,7 +156,6 @@ foreach ($page_meta as $slug => $m) {
 // Posts: /content/posts/<slug>.json (title, excerpt, seo_title, meta_description, category, image, image_alt, date)
 // plus <slug>.html (post body). Creates or updates the post with that slug and publishes it.
 kses_remove_filters(); // posts carry inline SVG charts; content comes from this repo only.
-if ($tg_do('posts')) tg_reconcile_created('post', array_map(function ($f) { return basename($f, '.json'); }, glob('/content/posts/*.json')));
 foreach ($tg_do('posts') ? glob('/content/posts/*.json') : [] as $file) {
     $d = json_decode(file_get_contents($file), true);
     $slug = basename($file, '.json');
@@ -213,7 +179,7 @@ foreach ($tg_do('posts') ? glob('/content/posts/*.json') : [] as $file) {
     if (!empty($d['date'])) { $post['post_date'] = $d['date'] . ' 09:00:00'; }
     if ($cat_id) { $post['post_category'] = [$cat_id]; }
     if ($existing) { $post['ID'] = $existing[0]->ID; $id = wp_update_post($post, true); }
-    else { $id = wp_insert_post($post, true); if (!is_wp_error($id)) tg_note_created('post', $slug, $id); }
+    else { $id = wp_insert_post($post, true); }
     if (is_wp_error($id)) { tg_warn($id->get_error_message()); continue; }
     // Featured image: import once, keyed by file name.
     if (!empty($d['image']) && is_file("/content/posts/{$d['image']}")) {
@@ -284,7 +250,6 @@ if ($tg_do('products')) {
     // must be a JSON array, and so must any non-null "variations".
     $raw = json_decode(file_get_contents($pfile));
     if ($GLOBALS['tg_failures'] === $failures_before && !is_array($raw)) { tg_warn("$pfile must be a JSON list of products"); $products = []; }
-    $catalog_read = $GLOBALS['tg_failures'] === $failures_before; // false: invalid JSON or not a list
     // Validate the whole catalog first; one bad record stops the products section before anything is saved.
     $bad = 0; $seen = [];
     foreach ($products as $i => $d) {
@@ -305,8 +270,6 @@ if ($tg_do('products')) {
         if ($problem !== '') { tg_warn("$pfile item $i" . (is_array($d) && isset($d['sku']) ? " ({$d['sku']})" : '') . ": $problem"); $bad++; }
     }
     if ($bad) $products = [];
-    // A valid catalog, even an empty one, is the complete set of products: reconcile against it.
-    if ($catalog_read && !$bad) tg_reconcile_created('product', array_column($products, 'sku'));
 }
 $saved = [];
 if ($products) {
@@ -328,7 +291,6 @@ if ($products) {
         $unresolved = array_values(array_filter($refs, function ($f) { return !tg_attachment_by_file($f); }));
         if ($unresolved) { tg_warn("product {$d['sku']} not updated, images not found: " . implode(', ', $unresolved)); continue; }
         $id = wc_get_product_id_by_sku($d['sku']);
-        $was_new = !$id;
         $variable = !empty($d['variations']);
         $product = $id ? wc_get_product($id) : ($variable ? new WC_Product_Variable() : new WC_Product_Simple());
         if ($id && $variable && !$product->is_type('variable')) {
@@ -396,7 +358,6 @@ if ($products) {
             $product->set_default_attributes($defaults);
         }
         $id = $product->save();
-        if ($was_new) tg_note_created('product', $d['sku'], $id);
         if ($variable) {
             $keep = [];
             foreach ($d['variations'] as $v) {

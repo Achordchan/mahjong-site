@@ -77,17 +77,27 @@ done
 
 # Backups hold customer data: readable by root only.
 TS=$(date +%Y%m%d-%H%M%S)
-(
+# Explicit "|| exit 1" on each step: errexit does not apply inside a subshell used as an "if" condition.
+if ! (
   umask 077
-  mkdir -p backups && chmod 700 backups
+  mkdir -p backups && chmod 700 backups || exit 1
   # Written under a temporary name and renamed only when the whole dump succeeded, so an interrupted dump is never
   # mistaken for the newest db-predeploy-*.sql.gz.
   trap 'rm -f "backups/.partial-$TS.sql.gz"' EXIT
   docker compose exec -T db mariadb-dump -u"$DB_USER" -p"$DB_PASSWORD" --single-transaction --quick "$DB_NAME" \
-    | gzip > "backups/.partial-$TS.sql.gz"
-  mv "backups/.partial-$TS.sql.gz" "backups/db-predeploy-$TS.sql.gz"
+    | gzip > "backups/.partial-$TS.sql.gz" || exit 1
+  mv "backups/.partial-$TS.sql.gz" "backups/db-predeploy-$TS.sql.gz" || exit 1
   log "database backup backups/db-predeploy-$TS.sql.gz"
-)
+); then
+  # A fresh deploy never runs without a backup. A retry of a failed deploy may: the dump from before that change is
+  # kept (.rollback-dump), and the database may be down because of the very change this run is meant to fix (say a
+  # bad database setting in docker-compose.yml), so the corrective commit must be able to reach the checkout.
+  if [ -s .rollback-dump ] && [ -s "$(cat .rollback-dump)" ]; then
+    log "WARNING: database backup failed; continuing because this retries a failed deploy and $(cat .rollback-dump) holds the database from before it."
+  else
+    log "ERROR: database backup failed; nothing was changed."; exit 1
+  fi
+fi
 # The rollback dump is the one taken before the first attempt of the current change: retries of a failed deploy
 # dump a database that already holds part of the change, so they must not replace it. It is kept out of rotation
 # until a deploy succeeds. .rollback-dump is removed only by a successful deploy, so its presence alone means an
@@ -134,6 +144,7 @@ on_exit() {
   log "ERROR: deploy failed (exit $rc). Pending steps stay in .deploy-pending and are retried by the next deploy."
   log "Roll back the code with: cd $APP_DIR && git reset --hard $BASE && docker compose up -d && docker compose up -d --force-recreate --no-deps caddy wordpress"
   log "Database from before this change (kept until a deploy succeeds): $APP_DIR/$ROLLBACK_DUMP"
+  log "Reverting the commit does not unpublish content it imported; see Rollback in docs/deploy.md."
   exit "$rc"
 }
 trap on_exit EXIT
@@ -186,15 +197,6 @@ check_page() {
 ok=yes
 for path in / /shop/ /guides/; do check_page "$path" || { ok=no; break; }; done
 if [ "$ok" != yes ]; then exit 1; fi
-# Records the importer created are now part of a good deploy: stop tracking them for clean-up.
-if [ ${#SECTIONS[@]} -gt 0 ]; then
-  # Must succeed before the deploy counts as done: a stale list could later remove records of this good deploy.
-  # An option that is already absent is fine; a WP-CLI or database failure fails the deploy (retried next time).
-  if ! docker compose --profile tools run --rm -T wpcli wp eval \
-      'delete_option("tg_import_created"); if (get_option("tg_import_created", null) !== null) WP_CLI::error("tg_import_created is still set");'; then
-    log "ERROR: could not clear tg_import_created"; exit 1
-  fi
-fi
 echo "$NEW" > .deployed-commit.tmp
 mv .deployed-commit.tmp .deployed-commit
 rm -f .deploy-pending .rollback-dump

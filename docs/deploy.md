@@ -95,4 +95,13 @@ prints the database dump taken before the first attempt of the change (`.rollbac
 until a deploy succeeds; later retries dump a database that may already hold part of the change). Then revert the commit on `main` so the next deploy
 does not bring it back.
 
+Reverting does not remove content: the importer only creates and updates, so a guide, product or category that a
+failed deploy imported stays published after its files are reverted. Unpublish it in WordPress admin, or restore
+the printed dump (this also undoes orders and edits made since it was taken, so check first):
+`gunzip -c <dump> | docker compose exec -T db sh -c 'mariadb -u"$MARIADB_USER" -p"$MARIADB_PASSWORD" "$MARIADB_DATABASE"'`.
+
+If a failed deploy left the database container down (for example a bad database setting in `docker-compose.yml`),
+push the fix as usual: a retry of a failed deploy that cannot take a fresh backup goes ahead with the kept dump
+from before the change; a first attempt never runs without a backup.
+
 Removing the site entirely: `docker compose down` (volumes stay), remove `/etc/nginx/sites-enabled/tilegather.com`, `nginx -t && systemctl reload nginx`.
