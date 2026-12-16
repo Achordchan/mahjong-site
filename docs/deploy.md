@@ -174,22 +174,36 @@ data there (db, redis or wordpress may be started for the copy, but not caddy, t
 tracked files or move the checkout, a fix belongs in a new commit), then `exit`, or `exit 1` to stop.
 
 After the shell the checkout must still be exactly the commit with no tracked file changed, and the configuration must
-still pass the check above. The script then starts the new configuration with Caddy on a free private port instead of
-`BIND_PORT` (the host nginx, the only way in for the public, still gets no answer), checks that every service runs a
-container with the new configuration (Compose's config hash) mounting the configured named volumes and bind sources,
-and that `/`, `/shop/` and `/guides/` load there, and prints a `curl` line to try it. Only when you type `yes` does it
-restart Caddy on `BIND_PORT`, check the pages again and record the commit, then remove `.migrate-in-progress`.
-Otherwise it stops and says so: fix the cause and run `tilegather-migrate <commit>` again, which resumes with the
-first run's backup (verified again) instead of dumping the half-migrated stack.
+still pass the check above. The rendered configuration must publish only Caddy, on `127.0.0.1:$BIND_PORT`, so that it
+can be started on another port. The script then starts the new configuration with Caddy on a free private port instead
+of `BIND_PORT` (the host nginx, the only way in for the public, still gets no answer), checks that every service runs
+a container with the new configuration (Compose's config hash) mounting the configured named volumes and bind sources,
+and that `/`, `/shop/` and `/guides/` load there (retried for up to two minutes while the containers start), and
+prints a `curl` line to try it. Only when you type `yes` does it mark the cutover in `.migrate-in-progress`, restart
+Caddy on `BIND_PORT`, check the services and pages again and record the commit, then remove `.migrate-in-progress`.
+Otherwise it stops and says so: fix the cause and run `tilegather-migrate <commit>` again. Before the cutover a retry
+resumes with the first run's backup (verified again) instead of dumping the half-migrated stack; after it, a retry
+warns that the new database is live and only repeats the checks and the record, without stopping the stack or opening
+the copy shell again.
 
-Up to the `yes`, no customer can have written to the new database, so falling back is simple: start the last deploy's
-configuration on the old storage (`git reset --hard` the checkout to the last deploy, `docker compose up -d`), which
-nothing has written to since the stop, and delete `.migrate-in-progress`. After the `yes` the site is public and the
-new database is live: fix forward, and a fallback from then on means reconciling what the new database accepted
-(orders and their customers above all) into the old one by hand; never just restart the old storage or restore the
-premigration backup over it. While `.migrate-in-progress` exists, automatic deploys, the nightly backup and rollbacks
-refuse to run. The migration commit's own automatic deploy waits for the lock and then finds the server already at
-that commit.
+Up to the `yes`, no customer can have written to the new database, so falling back is simple. With the checkout still
+at the new commit, remove the new containers and keep every volume, then start the last deploy on the old storage,
+which nothing has written to since the stop:
+
+```
+cd /opt/tilegather
+docker compose down --remove-orphans      # the new configuration's containers; no -v, every volume stays
+git reset --hard <last deploy>            # line 1 of .deployed-commit
+docker compose up -d
+curl -s -o /dev/null -w '%{http_code}\n' -H 'Host: tilegather.com' -H 'X-Forwarded-Proto: https' http://127.0.0.1:38090/
+rm .migrate-in-progress                   # only once the old site answers 200
+```
+
+After the `yes` the site is public and the new database is live: fix forward. A fallback from then on means
+reconciling what the new database accepted (orders and their customers above all) into the old one by hand; never just
+restart the old storage, copy again or restore the premigration backup over it. While `.migrate-in-progress` exists,
+automatic deploys, the nightly backup and rollbacks refuse to run. The migration commit's own automatic deploy waits
+for the lock and then finds the server already at that commit.
 
 ## Rollback
 

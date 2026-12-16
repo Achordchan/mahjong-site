@@ -148,10 +148,10 @@ STATUS=$(git status --porcelain --untracked-files=no) || stop "git status failed
 [ -z "$STATUS" ] || stop "tracked files changed on the server"
 # .migrate-in-progress: line 1 the full target commit, line 2 the id of the backup pair taken before anything changed.
 # It is written only once both backup files exist and the Compose file passed, right before the checkout moves.
-RESUME=""
+RESUME=""; PHASE=""
 if [ -e .migrate-in-progress ]; then
   [ -f .migrate-in-progress ] || stop ".migrate-in-progress is not a file; check it by hand"
-  RM=$(sed -n 1p .migrate-in-progress); ID=$(sed -n 2p .migrate-in-progress)
+  RM=$(sed -n 1p .migrate-in-progress); ID=$(sed -n 2p .migrate-in-progress); PHASE=$(sed -n 3p .migrate-in-progress)
   [ "$RM" = "$M" ] || stop "a migration to ${RM:0:7} is unfinished; finish it with $0 $RM, or abandon it (docs/deploy.md)"
   # A run cut off between recording the commit and removing the marker: the migration is done, only the marker is left.
   if [ "$BASE" = "$M" ] && [ "$HEAD" = "$M" ]; then
@@ -164,6 +164,13 @@ if [ -e .migrate-in-progress ]; then
   backup_ok "$ID" || stop "the backup recorded in .migrate-in-progress ($ID) is empty or damaged; check by hand before going on"
   [ "$HEAD" = "$BASE" ] || [ "$HEAD" = "$M" ] || stop "the checkout is at ${HEAD:0:7}, neither ${BASE:0:7} nor ${M:0:7}"
   RESUME=1
+  case "$PHASE" in
+    "") ;;
+    public) [ "$HEAD" = "$M" ] || stop ".migrate-in-progress says the new configuration was opened to the public, but the checkout is at ${HEAD:0:7}; check by hand"
+            echo "WARNING: this migration was already opened to the public: the new database is live and may hold orders."
+            echo "Resuming without stopping the stack or copying again; only the checks and the record are left." ;;
+    *) stop ".migrate-in-progress has an unknown phase '$PHASE'; check by hand" ;;
+  esac
   echo "resuming the migration to ${M:0:7}; backup from the first run: backups/$ID.sql.gz and backups/$ID-uploads.tgz"
 else
   [ "$HEAD" = "$BASE" ] || stop "the checkout is at ${HEAD:0:7}, not the last deploy ${BASE:0:7}, and no migration is in progress"
@@ -208,22 +215,24 @@ if [ -z "$RESUME" ]; then
   printf '%s\n%s\n' "$M" "$ID" > .migrate-in-progress.tmp
   mv .migrate-in-progress.tmp .migrate-in-progress
 fi
-# A write-free cutover: the lock keeps deploys and backups out, but customers, administrators and WP-Cron write to
-# the database through the running stack. Every container of the stack, under the last deploy's configuration and
-# under the new one (a retry may find either running), is stopped before the shell opens, so the data is copied
-# with nothing writing to it and MariaDB's files are at rest; the site is down until the migration starts it again.
-OLD_YML=$(mktemp "$APP_DIR/.compose-check.XXXXXX.yml"); TMPFILES+=("$OLD_YML")
-git show "$BASE:docker-compose.yml" > "$OLD_YML" || stop "cannot read docker-compose.yml of ${BASE:0:7}; nothing was changed"
-docker compose --project-directory "$APP_DIR" -f "$OLD_YML" --profile '*' stop \
-  && docker compose --project-directory "$APP_DIR" -f "$CHECK" --profile '*' stop \
-  || stop "could not stop the stack; check docker compose ps and run $0 $M again"
-[ "$HEAD" = "$M" ] || git merge --ff-only --no-overwrite-ignore --quiet "$M"
-echo "Checkout at ${M:0:7}; the deploy lock is held and the stack is stopped (the site is down). Migrate now in"
-echo "this shell: copy the data. You may start db, redis or wordpress for the copy, but not caddy, the public"
-echo "entrance: after the shell this script starts the new configuration on a private port, checks it, and opens it"
-echo "to the public only when you confirm. Do not edit tracked files or move the checkout. Leave with 'exit' when"
-echo "the data is copied, or 'exit 1' to stop without recording (the stack then stays as you left it)."
-bash -i || stop "the migration shell exited with an error: not recorded. Run $0 $M again, or abandon the migration (docs/deploy.md)"
+if [ "$PHASE" != public ]; then
+  # A write-free cutover: the lock keeps deploys and backups out, but customers, administrators and WP-Cron write to
+  # the database through the running stack. Every container of the stack, under the last deploy's configuration and
+  # under the new one (a retry may find either running), is stopped before the shell opens, so the data is copied
+  # with nothing writing to it and MariaDB's files are at rest; the site is down until the migration starts it again.
+  OLD_YML=$(mktemp "$APP_DIR/.compose-check.XXXXXX.yml"); TMPFILES+=("$OLD_YML")
+  git show "$BASE:docker-compose.yml" > "$OLD_YML" || stop "cannot read docker-compose.yml of ${BASE:0:7}; nothing was changed"
+  docker compose --project-directory "$APP_DIR" -f "$OLD_YML" --profile '*' stop \
+    && docker compose --project-directory "$APP_DIR" -f "$CHECK" --profile '*' stop \
+    || stop "could not stop the stack; check docker compose ps and run $0 $M again"
+  [ "$HEAD" = "$M" ] || git merge --ff-only --no-overwrite-ignore --quiet "$M"
+  echo "Checkout at ${M:0:7}; the deploy lock is held and the stack is stopped (the site is down). Migrate now in"
+  echo "this shell: copy the data. You may start db, redis or wordpress for the copy, but not caddy, the public"
+  echo "entrance: after the shell this script starts the new configuration on a private port, checks it, and opens it"
+  echo "to the public only when you confirm. Do not edit tracked files or move the checkout. Leave with 'exit' when"
+  echo "the data is copied, or 'exit 1' to stop without recording (the stack then stays as you left it)."
+  bash -i || stop "the migration shell exited with an error: not recorded. Run $0 $M again, or abandon the migration (docs/deploy.md)"
+fi
 
 # What runs must be what gets recorded: the checkout exactly at the commit, with no tracked file changed.
 [ "$(git rev-parse HEAD)" = "$M" ] || stop "the checkout moved to $(git rev-parse --short HEAD) during the migration: not recorded. Return it to ${M:0:7} and run $0 $M again"
@@ -277,15 +286,32 @@ verify_running() {
     done
   done <<< "$services"
 }
-# pages_ok <port>: /, /shop/ and /guides/ answer 200 through Caddy on that local port.
+# pages_ok <port>: /, /shop/ and /guides/ answer 200 through Caddy on that local port, retried for up to two minutes
+# while WordPress and Caddy start (neither has a readiness check).
 pages_ok() {
-  local path code
+  local path code deadline=$((SECONDS + 120))
   for path in / /shop/ /guides/; do
-    code=$(curl -s --connect-timeout 5 --max-time 20 -o /dev/null -w '%{http_code}' -H 'Host: tilegather.com' \
-      -H 'X-Forwarded-Proto: https' "http://127.0.0.1:$1$path") || code="failed"
-    [ "$code" = 200 ] || { echo "page $path answers $code on port $1"; return 1; }
+    while :; do
+      code=$(curl -s --connect-timeout 5 --max-time 20 -o /dev/null -w '%{http_code}' -H 'Host: tilegather.com' \
+        -H 'X-Forwarded-Proto: https' "http://127.0.0.1:$1$path") || code="failed"
+      [ "$code" = 200 ] && break
+      [ $SECONDS -lt $deadline ] || { echo "page $path answers $code on port $1"; return 1; }
+      sleep 5
+    done
   done
 }
+# ports_ok <port>: in the configuration as rendered with BIND_PORT=<port>, the only published port of the whole stack
+# is 127.0.0.1:<port> on caddy, so starting it reaches nothing but that port.
+PORTS_CHECK='
+import json, sys
+cfg = json.load(sys.stdin); want = sys.argv[1]; found = []
+for name, svc in (cfg.get("services") or {}).items():
+    for p in svc.get("ports") or []:
+        found.append((name, p.get("host_ip") or "0.0.0.0", str(p.get("published") or "")))
+if found != [("caddy", "127.0.0.1", want)]:
+    print("published ports with BIND_PORT=%s: %s" % (want, ", ".join("%s %s:%s" % f for f in found) or "none")); sys.exit(1)
+'
+ports_ok() { BIND_PORT=$1 docker compose --profile '*' config --format json | python3 -I -c "$PORTS_CHECK" "$1"; }
 
 # The public reaches the site only through the host nginx, which proxies to BIND_PORT. The new configuration is
 # first started with Caddy on a free private port instead (Compose takes BIND_PORT from the environment before .env),
@@ -295,20 +321,27 @@ unset BIND_PORT
 PORT=$(docker compose config --environment | awk 'index($0, "BIND_PORT=") == 1 { v = substr($0, 11) } END { print v }') \
   || stop "docker compose config failed after the migration: not recorded. Fix it and run $0 $M again"
 PORT=${PORT:-38090}
-PRIVATE=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])') \
-  || stop "could not find a free local port: not recorded"
-export BIND_PORT=$PRIVATE
-docker compose up -d --remove-orphans || stop "could not start the new configuration on port $PRIVATE: not recorded; the site is down"
-verify_running
-miss=$(pages_ok "$PRIVATE") || stop "$miss: not recorded; the site is down (not open to the public). Fix it and run $0 $M again, or fall back (docs/deploy.md)"
-echo "The new configuration runs privately: curl -H 'Host: tilegather.com' -H 'X-Forwarded-Proto: https' http://127.0.0.1:$PRIVATE/"
-read -r -p "Is the data migrated and checked there? Type yes to open the site to the public and record ${M:0:7}: " answer \
-  || answer=""
-[ "$answer" = yes ] || stop "not confirmed: not recorded; the site is down (not open to the public). Run $0 $M again when the migration is done"
+if [ "$PHASE" != public ]; then
+  PRIVATE=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])') \
+    || stop "could not find a free local port: not recorded"
+  [ "$PRIVATE" != "$PORT" ] || stop "the free port is the public one: not recorded; run $0 $M again"
+  miss=$(ports_ok "$PRIVATE") && miss=$(ports_ok "$PORT") \
+    || stop "the stack would not publish only caddy on 127.0.0.1:\$BIND_PORT (${miss:-see docker compose config}): not recorded; the site is down"
+  export BIND_PORT=$PRIVATE
+  docker compose up -d --remove-orphans || stop "could not start the new configuration on port $PRIVATE: not recorded; the site is down"
+  verify_running
+  miss=$(pages_ok "$PRIVATE") || stop "$miss: not recorded; the site is down (not open to the public). Fix it and run $0 $M again, or fall back (docs/deploy.md)"
+  echo "The new configuration runs privately: curl -H 'Host: tilegather.com' -H 'X-Forwarded-Proto: https' http://127.0.0.1:$PRIVATE/"
+  read -r -p "Is the data migrated and checked there? Type yes to open the site to the public and record ${M:0:7}: " answer \
+    || answer=""
+  [ "$answer" = yes ] || stop "not confirmed: not recorded; the site is down (not open to the public). Run $0 $M again when the migration is done"
+fi
 
 # From here the site is public and the new database is live: a stop after this point means fixing forward, and a
 # fallback must reconcile what the new database accepted (docs/deploy.md).
 unset BIND_PORT
+printf '%s\n%s\npublic\n' "$M" "$ID" > .migrate-in-progress.tmp && mv .migrate-in-progress.tmp .migrate-in-progress \
+  || stop "could not record the cutover in .migrate-in-progress: not opened, not recorded; the site is down"
 docker compose up -d --remove-orphans || stop "could not open the new configuration on port $PORT: not recorded. It may be live; fix forward"
 verify_running
 miss=$(pages_ok "$PORT") || stop "$miss: not recorded. The new database may already be live; fix forward and run $0 $M again"
