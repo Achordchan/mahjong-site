@@ -86,6 +86,9 @@ main() {
   }
   # shellcheck disable=SC1091
   . ./.env
+  # Every docker compose call uses exactly this file: no automatic discovery of compose.yaml & co., no override files,
+  # whatever the checkout or .env holds (set after .env is read, so it cannot be overridden there).
+  export COMPOSE_FILE=docker-compose.yml
 
   local base done_attempt attempt dump phase="" i
   base=$(sed -n 1p .deployed-commit)

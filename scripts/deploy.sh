@@ -90,6 +90,9 @@ wpcli_clear() {
 }
 if ! wpcli_clear; then echo "ERROR: nothing was changed; deploy again once it is cleared."; exit 1; fi
 . ./.env
+# Every docker compose call uses exactly this file: no automatic discovery of compose.yaml & co., no override files,
+# whatever the checkout or .env holds (set after .env is read, so it cannot be overridden there).
+export COMPOSE_FILE=docker-compose.yml
 log() { echo "[$(date -u +%H:%M:%S)] $*"; }
 # The public address the health check uses before a deploy counts as successful.
 if [ -z "${SITE_URL:-}" ]; then log "ERROR: SITE_URL is not set in .env; nothing was changed."; exit 1; fi
@@ -126,6 +129,13 @@ if [ -n "$WANT" ] && [[ $NEW != "$WANT"* ]]; then
 fi
 # A broken docker-compose.yml must never reach the checkout: every later deploy (and its backup) runs Compose
 # from this directory, so it would stay stuck. Validate the new file first, with this directory's .env.
+# Only docker-compose.yml configures the stack. Another Compose file at the top of the new commit (compose.yaml,
+# an override file…) would be picked up by anyone running docker compose by hand there, so it is refused.
+EXTRA_COMPOSE=$(git ls-tree --name-only "$NEW" | grep -Ex '(docker-)?compose(\.override)?\.ya?ml|.*\.override\.ya?ml' | grep -vx docker-compose.yml || true)
+if [ -n "$EXTRA_COMPOSE" ]; then
+  log "ERROR: ${NEW:0:7} adds another Compose file ($(echo $EXTRA_COMPOSE)); only docker-compose.yml is used. Nothing was changed."
+  exit 1
+fi
 TMPC=$(mktemp "$APP_DIR/.compose-check.XXXXXX.yml")
 if ! git show "$NEW:docker-compose.yml" > "$TMPC" || ! docker compose --project-directory "$APP_DIR" -f "$TMPC" config -q; then
   rm -f "$TMPC"; log "ERROR: docker-compose.yml at ${NEW:0:7} is invalid; nothing was changed."; exit 1
