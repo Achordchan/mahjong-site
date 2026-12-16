@@ -137,12 +137,13 @@ deploy lock, refuses to run during an unfinished rollback, and does the backup, 
 ### What a deploy refuses (nothing is changed)
 
 Before touching anything, a deploy checks the incoming commit and stops if it: tracks a server-local path (`.env`,
-`backups/`, the deploy, rollback and migration state files), adds another Compose file, has a `docker-compose.yml` that Compose
-rejects with that commit's files and the server's `.env`, changes the Compose project name, points a live
-named-volume mount (database, WordPress files, Caddy certificates) at another volume, or drops, moves or changes
-the kind of a live bind mount (wpcli's `/scripts` and `/content`, theme, mu-plugins, PHP and Caddy configuration),
-or adds a new mount beneath a live one (say under `/content` or `/var/www/html`). Those are migrations, done by hand
-on the server with the installed copy of `scripts/migrate.sh`, as root in a terminal:
+`backups/`, the deploy, rollback and migration state files), adds another Compose file, has a `docker-compose.yml`
+that Compose rejects with that commit's files and the server's `.env`, changes the Compose project name, points a live
+named-volume mount (database, WordPress files, Caddy certificates) at another volume or changes the definition
+(driver, options) of a live volume, or drops, moves or changes the kind of a live bind mount (wpcli's `/scripts` and
+`/content`, theme, mu-plugins, PHP and Caddy configuration), or adds a new mount beneath a live one (say under
+`/content` or `/var/www/html`). Those are migrations, done by hand on the server with the installed copy of
+`scripts/migrate.sh`, as root in a terminal:
 
 ```
 tilegather-migrate <commit>   # the pushed commit with the new docker-compose.yml
@@ -154,27 +155,23 @@ lock (deploys and backups wait, and it refuses if one is running), then refuses,
 is on `main`, directly extends the last successful deploy and changes nothing but `docker-compose.yml` (deploy
 content, theme or setup changes normally first, so none is skipped), and no failed deploy or rollback is pending.
 
-Next it checks the new `docker-compose.yml`: Compose must accept it, and it may change where data lives but not how
-the stack is wired. Compared with the last deploy across all profiles (the one-off wpcli service included), every bind
-of a checkout path (theme, mu-plugins, PHP and Caddy configuration, wpcli's `/scripts` and `/content`) must stay as it
-is; every named volume (database, WordPress files, Caddy data) must stay a named volume, never a bind, an anonymous
-volume or tmpfs; mounts that shared one storage (the WordPress files in wordpress, wpcli and caddy) must still share
-one, by resolved volume name and subpath; storage that was separate must stay separate (a mount that moves goes to a
-volume the last deploy did not use, never to the same volume as a mount whose storage was another, and a volume moves
-whole, each mount keeping its subpath); nothing new may be mounted beneath another mount; and a new bind must be a
-path the commit tracks, inside the checkout. Data therefore moves only between named volumes, which automatic deploys
-then guard by name. Rendered with `BIND_PORT` set to a private port and to the public one, the only published port
-must be Caddy's on `127.0.0.1:$BIND_PORT`, and nothing else may change with it (project name, volumes, mounts), so
-that the private trial below runs exactly what goes public; rendered with `BIND_PORT` unset, as the public start runs,
-it must be the public rendering. The configuration as it will run must be this site's alone on this shared server:
-neither the last deploy's nor the new Compose project may have a container that is not this checkout's (one without a
-working-directory label counts as foreign); no existing volume it or the last deploy names may be used by a container
-outside this checkout, whatever its labels; a volume the last deploy's services mount must exist (it is the copy's
-source and the fallback), and one of the last deploy's that exists must belong to one of those two projects; and any
-other volume, the destination of the copy, must not exist yet, except on a retry with this migration's own label (see
-below), and may set nothing but its name in `docker-compose.yml` (no driver, driver options, labels or `external`),
-since the script creates it as a plain local volume; a volume the last deploy used must keep its definition exactly
-(Docker cannot change the driver or options of an existing volume: other backing storage means a new volume).
+Next it checks the new `docker-compose.yml`: Compose must accept it, and a migration may change which Docker volumes
+hold the data, nothing else. Rendered across all profiles with the server's `.env`, the new configuration must be the
+last deploy's with only the names of top-level volumes changed: every service, mount, subpath, bind, port, project
+name and volume definition stays as it is (an image upgrade or any other change goes through a normal deploy, before
+or after), so a volume always moves whole. A renamed volume must get a name the last deploy did not use, and no two
+volumes that were separate may be renamed to the same new one. Rendered with `BIND_PORT` set to a private port and to
+the public one, the only published port must be Caddy's on `127.0.0.1:$BIND_PORT`, and nothing else may change with it
+(project name, volumes, mounts), so that the private trial below runs exactly what goes public; rendered with
+`BIND_PORT` unset, as the public start runs, it must be the public rendering. The configuration as it will run must be
+this site's alone on this shared server: neither the last deploy's nor the new Compose project may have a container
+that is not this checkout's (one without a working-directory label counts as foreign); no existing volume it or the
+last deploy names may be used by a container outside this checkout, whatever its labels; a volume mounted by the last
+deploy's services (those a plain `docker compose up` runs, with the profiles `.env` enables) must exist (it is the
+copy's source and the fallback), and one of the last deploy's that exists must belong to one of those two projects;
+and any other volume, the destination of the copy, must not exist yet, except on a retry with this migration's own
+label (see below), and may set nothing but its name in `docker-compose.yml` (no driver, driver options, labels or
+`external`), since the script creates it as a plain local volume.
 
 Then, still under the lock, it backs up the database and uploads as `backups/premigrate-<commit>-<time>-<pid>.sql.gz`
 and `…-uploads.tgz`: names no other run can overwrite, both checked with `gzip -t` and the uploads archive with `tar
@@ -185,11 +182,12 @@ volumes itself, empty and labeled `tilegather.migration=<backup name>`, then sto
 both the last deploy's and the new configuration, so that no order, admin change or WP-Cron job writes to the old
 database after it is copied and MariaDB's files are at rest: the site is down from here. On a retry before the
 cutover, the volumes an earlier run created (which may hold a partial copy or what the private trial wrote) are
-removed, with the stopped containers that mount them (each checked again to be this checkout's), and created empty
-again, so every copy starts clean. It fast-forwards the checkout and opens a shell: copy the data into those new
-volumes with throwaway containers (for example `docker run --rm -v OLD:/from:ro -v NEW:/to alpine cp -a /from/. /to/`)
-and start no container of the stack, since a service's dependencies could bring up Caddy on the public port; do not
-edit tracked files or move the checkout, a fix belongs in a new commit, then `exit`, or `exit 1` to stop.
+removed, with the stopped containers that mount them (each checked again to be this checkout's, and the volume to
+carry this migration's label right before it is removed), and created empty again, so every copy starts clean. It
+fast-forwards the checkout and opens a shell: copy the data into those new volumes with throwaway containers (for
+example `docker run --rm -v OLD:/from:ro -v NEW:/to alpine cp -a /from/. /to/`) and start no container of the stack,
+since a service's dependencies could bring up Caddy on the public port; do not edit tracked files or move the
+checkout, a fix belongs in a new commit, then `exit`, or `exit 1` to stop.
 
 After the shell no container of the stack may be running, the checkout must still be exactly the commit with no
 tracked file changed, the configuration must still pass the checks above, render exactly as it did before the shell

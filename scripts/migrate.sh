@@ -7,14 +7,14 @@
 # The commit must directly extend the last successful deploy and change nothing but docker-compose.yml: content, theme
 # or setup changes go through a normal deploy first, so none is skipped. Steps, each stopping the script (and so the
 # record) when it fails: take the deploy lock (deploys and backups wait); check that no failed deploy or rollback is
-# pending; check the new Compose file (valid, and changing where data lives, not how the stack is wired: see
-# stack_check); back up the database and uploads under names of their own; write .migrate-in-progress (the target
-# commit and that backup; deploys, backups and rollbacks refuse while it exists); create the new volumes, labeled with
-# this migration (owned_check); stop the stack (no writes during the copy); fast-forward the checkout; open a shell
-# for the copy, which must exit successfully; check the checkout, stack_check, the rendering (unchanged since before
-# the shell) and owned_check again; start the new configuration with Caddy on a private port, so no customer can write
-# to it yet, and check every service and the pages there; ask for an explicit confirmation; open it on BIND_PORT,
-# check the pages again; only then record the commit in .deployed-commit and remove .migrate-in-progress.
+# pending; check the new Compose file (valid, and renaming volumes, nothing else: see stack_check); back up the
+# database and uploads under names of their own; write .migrate-in-progress (the target commit and that backup;
+# deploys, backups and rollbacks refuse while it exists); create the new volumes, labeled with this migration
+# (owned_check); stop the stack (no writes during the copy); fast-forward the checkout; open a shell for the copy,
+# which must exit successfully; check the checkout, stack_check, the rendering (unchanged since before the shell) and
+# owned_check again; start the new configuration with Caddy on a private port, so no customer can write to it yet, and
+# check every service and the pages there; ask for an explicit confirmation; open it on BIND_PORT, check the pages
+# again; only then record the commit in .deployed-commit and remove .migrate-in-progress.
 #
 # A retry resumes from .migrate-in-progress: it reuses that first backup, taken before anything changed, and never
 # dumps the half-migrated stack. To abandon a migration instead: undo it, git reset --hard to the last deploy and
@@ -37,119 +37,54 @@ backup_ok() {
 }
 trap 'rm -f "${TMPFILES[@]}"' EXIT
 
-# What a migration may change is where data lives, not how the stack is wired. The new configuration (all profiles,
-# so the one-off wpcli service is included though it runs no container) is compared with the last successful deploy:
-# - every bind of a checkout path (theme, mu-plugins, PHP and Caddy configuration, wpcli's /scripts and /content) is
-#   still there, same service, target and source: deploys change those files and rely on them reaching containers;
-# - every named volume (database, WordPress files, Caddy data) stays a named volume, never a bind (the deploy guards
-#   volumes by name, and data inside the checkout or in an unguarded host path is out of its reach), an anonymous
-#   volume or tmpfs, which a later down/up or recreate would replace with an empty one;
-# - mounts that shared one storage (the WordPress files volume in wordpress, wpcli and caddy, the theme…) still share
-#   one, with named volumes compared by resolved name and subpath and binds by real path (read-only modes may differ);
-# - storage that was separate stays separate: a mount that moves goes to a volume the last deploy did not use, and
-#   never to the same volume as a mount whose storage was another volume or bind, and a volume moves whole, each
-#   mount keeping its subpath (so storages that did not overlap still do not);
-# - nothing new is mounted beneath another mount (a volume at /content/posts or wp-content/plugins, a tmpfs, a config
-#   or secret), which would hide what deploys write or what the services share.
+# What a migration may change is which Docker volumes hold the data, nothing else: the new configuration (all
+# profiles, as the server's .env renders it) must be the last successful deploy's with only the names of top-level
+# volumes changed. Every service, mount, subpath, bind, port, project name and volume definition stays as it is, so
+# what moves is always a whole volume, onto a volume of its own:
+# - a renamed volume gets a name the last deploy did not use (never another live volume, which would be overwritten);
+# - no two volumes that were separate are renamed to the same new volume.
+# Anything else (an image upgrade, a new service, another project name…) goes through a normal deploy, before or after.
 STACK_CHECK='
-import json, os, sys
-old_cfg, new_cfg = (json.load(open(p)) for p in sys.argv[1:3]); app = os.path.realpath(sys.argv[3])
-tracked = set(open(sys.argv[4]).read().split("\0")) - {""}
-def entries(cfg):
-    """Every mount of every service as {service: {target: identity}}: named volumes by resolved name and normalized
-    subpath, binds by real path, configs and secrets by source; anonymous volumes and tmpfs are private storage."""
-    volumes = cfg.get("volumes") or {}; result = {}
-    for name, svc in (cfg.get("services") or {}).items():
-        out = {}
-        for v in svc.get("volumes") or []:
-            kind, src = v.get("type"), v.get("source")
-            if kind == "volume" and src:
-                sub = os.path.normpath("/" + ((v.get("volume") or {}).get("subpath") or "")).lstrip("/")
-                ident = ("volume", (volumes.get(src) or {}).get("name") or src, sub)
-            elif kind == "bind" and src:
-                ident = ("bind", os.path.realpath(src))
-            else:
-                ident = ("private", kind)
-            out[v.get("target")] = ident
-        tmpfs = svc.get("tmpfs") or []
-        for t in ([tmpfs] if isinstance(tmpfs, str) else tmpfs):
-            out[t.split(":")[0]] = ("private", "tmpfs")
-        for c in svc.get("configs") or []:
-            out[c.get("target") or "/" + str(c.get("source"))] = ("config", c.get("source"))
-        for s in svc.get("secrets") or []:
-            t = str(s.get("target") or s.get("source"))
-            out[t if t.startswith("/") else "/run/secrets/" + t] = ("secret", s.get("source"))
-        result[name] = {os.path.normpath(t): i for t, i in out.items() if t}
-    return result
-old, new = entries(old_cfg), entries(new_cfg)
-in_checkout = lambda i: i[0] == "bind" and (i[1] == app or i[1].startswith(app + "/"))
-persistent = lambda i: i is not None and i[0] in ("volume", "bind")
+import json, sys
+old, new = (json.load(open(p)) for p in sys.argv[1:3])
+ov, nv = old.get("volumes") or {}, new.get("volumes") or {}
 bad = []
-for svc, mounts in old.items():
-    now = new.get(svc, {})
-    for t, i in mounts.items():
-        if in_checkout(i) and now.get(t) != i:
-            bad.append("%s %s is no longer ./%s of the checkout" % (svc, t, os.path.relpath(i[1], app)))
-        elif i[0] == "volume" and (now.get(t) or ("",))[0] != "volume":
-            bad.append("%s %s is no longer a named volume" % (svc, t))
-        elif i[0] == "bind" and now.get(t) != i and (now.get(t) or ("",))[0] != "volume":
-            bad.append("%s %s is no longer %s or a named volume" % (svc, t, i[1]))
-shared = {}
-for svc, mounts in old.items():
-    for t, i in mounts.items():
-        if persistent(i):
-            shared.setdefault(i, []).append((svc, t))
-for places in shared.values():
-    if len(places) > 1 and len({new.get(s, {}).get(t) for s, t in places}) > 1:
-        bad.append("%s no longer share one storage" % ", ".join("%s %s" % p for p in sorted(places)))
-old_names = {i[1] for m in old.values() for i in m.values() if i[0] == "volume"}
-moved = {}
-for svc, mounts in old.items():
-    for t, i in mounts.items():
-        n = new.get(svc, {}).get(t)
-        if not persistent(i) or n == i or n is None or n[0] != "volume":
-            continue
-        if n[1] in old_names:
-            bad.append("%s %s moves to volume %s, which the last deploy already uses; data moves to a new volume" % (svc, t, n[1]))
-        if i[0] == "volume" and n[2] != i[2]:
-            bad.append("%s %s moves from subpath /%s to /%s; a volume moves whole, subpaths stay" % (svc, t, i[2], n[2]))
-        moved.setdefault(n[1], set()).add(i[1] if i[0] == "volume" else i)
-        moved.setdefault(n, set()).add(i)
-for dest, sources in moved.items():
-    if len(sources) > 1:
-        where = "volume %s" % dest if isinstance(dest, str) else "volume %s at subpath /%s" % dest[1:]
-        bad.append("%s would receive the data of %d separate storages" % (where, len(sources)))
-for svc, mounts in new.items():
-    for t, i in mounts.items():
-        if old.get(svc, {}).get(t) != i and any(t.startswith(p.rstrip("/") + "/") for p in mounts if p != t):
-            bad.append("%s %s is a new mount beneath another mount" % (svc, t))
-for svc, mounts in new.items():
-    for t, i in mounts.items():
-        if in_checkout(i) and old.get(svc, {}).get(t) != i and os.path.relpath(i[1], app) not in tracked:
-            bad.append("%s %s binds ./%s, which is not in the commit (server-local data does not belong in the checkout)"
-                       % (svc, t, os.path.relpath(i[1], app)))
-        elif i[0] == "bind" and not in_checkout(i) and old.get(svc, {}).get(t) != i:
-            bad.append("%s %s binds %s outside the checkout, which automatic deploys do not guard; move data to a"
-                       " named volume instead" % (svc, t, i[1]))
+if set(ov) != set(nv):
+    bad.append("the declared volumes change (%s); a migration only renames volumes"
+               % ", ".join(sorted(set(ov) ^ set(nv))))
+else:
+    old_names = {v.get("name") or k for k, v in ov.items()}
+    moved, renamed = {}, json.loads(json.dumps(new))
+    for k, v in nv.items():
+        was, now = ov[k].get("name") or k, v.get("name") or k
+        if now != was:
+            if now in old_names:
+                bad.append("volume %s is renamed to %s, which the last deploy already uses; data moves to a new volume"
+                           % (k, now))
+            moved.setdefault(now, set()).add(was)
+        renamed["volumes"][k] = dict(v, name=was)
+    for now, sources in sorted(moved.items()):
+        if len(sources) > 1:
+            bad.append("volume %s would receive the data of %s" % (now, ", ".join(sorted(sources))))
+    if renamed != old:
+        bad.append("it changes more than the names of volumes (services, mounts, project, volume definitions...);"
+                   " deploy that separately")
 if bad:
-    print("; ".join(sorted(set(bad)))); sys.exit(1)
+    print("; ".join(bad)); sys.exit(1)
 '
-# stack_check <compose file>: prints what the configuration in that file breaks, and fails, if anything. Run in
-# $(...), so it removes its own temporary files.
+# stack_check <compose file>: prints what the configuration in that file changes beyond volume names, and fails, if
+# anything. Run in $(...), so it removes its own temporary files.
 stack_check() {
-  local new old yml paths rc=0
-  new=$(mktemp); old=$(mktemp); paths=$(mktemp); yml=$(mktemp "$APP_DIR/.compose-check.XXXXXX.yml")
-  if ! docker compose --project-directory "$APP_DIR" -f "$1" --profile '*' config --format json > "$new"; then
+  local new old yml rc=0
+  new=$(mktemp); old=$(mktemp); yml=$(mktemp "$APP_DIR/.compose-check.XXXXXX.yml")
+  if ! render "$1" > "$new"; then
     echo "docker compose config failed"; rc=1
-  elif ! git show "$BASE:docker-compose.yml" > "$yml" \
-    || ! docker compose --project-directory "$APP_DIR" -f "$yml" --profile '*' config --format json > "$old"; then
+  elif ! git show "$BASE:docker-compose.yml" > "$yml" || ! render "$yml" > "$old"; then
     echo "cannot read the configuration of the last deploy ${BASE:0:7}"; rc=1
-  elif ! git ls-tree -r -t -z --name-only "$M" > "$paths"; then
-    echo "cannot list the files of ${M:0:7}"; rc=1
   else
-    python3 -I -c "$STACK_CHECK" "$old" "$new" "$APP_DIR" "$paths" || rc=1
+    python3 -I -c "$STACK_CHECK" "$old" "$new" || rc=1
   fi
-  rm -f "$new" "$old" "$paths" "$yml"
+  rm -f "$new" "$old" "$yml"
   return $rc
 }
 
@@ -329,7 +264,7 @@ CHECK=$(mktemp "$APP_DIR/.compose-check.XXXXXX.yml"); TMPFILES+=("$CHECK")
 git show "$M:docker-compose.yml" > "$CHECK" && docker compose --project-directory "$APP_DIR" -f "$CHECK" config -q \
   || stop "docker-compose.yml at ${M:0:7} is invalid; this run changed nothing"
 miss=$(stack_check "$CHECK") \
-  || stop "docker-compose.yml at ${M:0:7} rewires the stack, which no migration may do: ${miss:-see above}; this run changed nothing"
+  || stop "docker-compose.yml at ${M:0:7} is not a migration: ${miss:-see above}; this run changed nothing"
 PORT=$(public_port) || stop "docker compose config --environment failed; this run changed nothing"
 case "$PORT" in *[!0-9]*) stop "BIND_PORT in .env is not a port number; this run changed nothing" ;; esac
 TRIAL=1; [ "$PORT" != 1 ] || TRIAL=2
@@ -341,16 +276,16 @@ OLD_PROJECT=$(project_of "$OLD_YML") || stop "cannot resolve the Compose project
 OLD_RENDER=$(mktemp); TMPFILES+=("$OLD_RENDER")
 render "$OLD_YML" > "$OLD_RENDER" && OLD_VOLUMES=$(python3 -I -c "$VOLUMES_OF" < "$OLD_RENDER" | cut -d' ' -f2) \
   || stop "cannot list the volumes of ${BASE:0:7}; this run changed nothing"
-# The volumes the last deploy's running services (those outside any profile) mount: the data that must still exist.
-OLD_SOURCES=$(python3 -I -c '
+# The volumes the last deploy's running services mount (the profiles .env enables, as a plain docker compose up runs
+# them): the data that must still exist.
+OLD_SOURCES=$(env -u BIND_PORT docker compose --project-directory "$APP_DIR" -f "$OLD_YML" config --format json | python3 -I -c '
 import json, sys
 cfg = json.load(sys.stdin); vols = cfg.get("volumes") or {}
 for svc in (cfg.get("services") or {}).values():
-    if not svc.get("profiles"):
-        for v in svc.get("volumes") or []:
-            if v.get("type") == "volume" and v.get("source"):
-                print((vols.get(v["source"]) or {}).get("name") or v["source"])
-' < "$OLD_RENDER" | sort -u) || stop "cannot list the volumes of ${BASE:0:7}; this run changed nothing"
+    for v in svc.get("volumes") or []:
+        if v.get("type") == "volume" and v.get("source"):
+            print((vols.get(v["source"]) or {}).get("name") or v["source"])
+' | sort -u) || stop "cannot list the volumes of ${BASE:0:7}; this run changed nothing"
 # The configuration as it will run (BIND_PORT unset, as the public start runs it) is saved here and must be exactly
 # the same after the shell: a change to .env during the copy cannot rename the project or the volumes behind the checks.
 RENDER=$(mktemp); TMPFILES+=("$RENDER")
@@ -453,6 +388,9 @@ if [ "$PHASE" != public ]; then
     done <<< "$rows"
     [ ${#ids[@]} -eq 0 ] || docker rm "${ids[@]}" >/dev/null \
       || stop "could not remove the stopped containers using volume $vol; run $0 $M again"
+    # The label again, right before the removal: only this migration's own volume is ever removed.
+    [ "$(docker volume inspect -f '{{index .Labels "tilegather.migration"}}' "$vol")" = "$ID" ] \
+      || stop "volume $vol is no longer this migration's; check it by hand"
     docker volume rm "$vol" >/dev/null \
       && docker volume create --label "tilegather.migration=$ID" --label "com.docker.compose.project=$NEW_PROJECT" \
         --label "com.docker.compose.volume=$key" "$vol" >/dev/null \
@@ -482,7 +420,7 @@ fi
 STATUS=$(git status --porcelain --untracked-files=no) || stop "git status failed: not recorded"
 [ -z "$STATUS" ] || stop "tracked files changed during the migration ($(echo $STATUS)): not recorded. Undo the changes (the fix belongs in a new commit) and run $0 $M again"
 
-miss=$(stack_check "$APP_DIR/docker-compose.yml") || stop "the configuration rewires the stack: ${miss:-see above}: not recorded"
+miss=$(stack_check "$APP_DIR/docker-compose.yml") || stop "the configuration is not the migration checked before: ${miss:-see above}: not recorded"
 # Nor may .env have changed what the stack runs as (project, volume names…) since the checks before the shell, and
 # what it runs as must still be this site's alone, with every new volume the one this migration created.
 AFTER=$(mktemp); TMPFILES+=("$AFTER")

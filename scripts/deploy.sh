@@ -228,8 +228,9 @@ fi
 # - no new mount of any kind (volume, tmpfs, config or secret file) may be added beneath a live mount of the same
 #   service (it would hide files);
 # - every named-volume mount of the live stack (the database in /var/lib/mysql, WordPress, Caddy's certificates) must
-#   still be there and resolve to the same Docker volume and the same subpath in it. Moving data to another volume
-#   is a manual migration.
+#   still be there and resolve to the same Docker volume and the same subpath in it, and every live volume keeps its
+#   definition (driver, options…), which Docker cannot change in place. Moving data to another volume is a manual
+#   migration.
 read -r -d '' MOUNT_CHECK <<'PY' || true
 import json, os, subprocess, sys
 
@@ -241,6 +242,7 @@ def mounts(d):
     root = os.path.abspath(d)
     top = cfg.get("volumes") or {}
     binds, vols, every = {}, {}, set()
+    defs = {(v.get("name") or k): {x: y for x, y in v.items() if x != "name"} for k, v in top.items()}
     for name, svc in (cfg.get("services") or {}).items():
         for t in svc.get("tmpfs") or []:
             every.add((name, t.split(":")[0].rstrip("/") or "/"))
@@ -260,13 +262,17 @@ def mounts(d):
             elif v.get("type") == "volume" and v.get("source"):
                 sub = os.path.normpath("/" + ((v.get("volume") or {}).get("subpath") or "")).lstrip("/")
                 vols[key] = ((top.get(v["source"]) or {}).get("name") or v["source"]) + (":" + sub if sub else "")
-    return root, binds, vols, every
+    return root, binds, vols, every, defs
 
 def kind(p):
     return "file" if os.path.isfile(p) else "directory" if os.path.isdir(p) else None
 
-_, live_binds, live_vols, live_every = mounts(sys.argv[1])
-root, new_binds, new_vols, new_every = mounts(sys.argv[2])
+_, live_binds, live_vols, live_every, live_defs = mounts(sys.argv[1])
+root, new_binds, new_vols, new_every, new_defs = mounts(sys.argv[2])
+# Docker cannot change the driver or options of an existing volume: a live volume keeps its definition.
+for vol in sorted(set(live_defs) & set(new_defs)):
+    if live_defs[vol] != new_defs[vol]:
+        print(f"volume {vol} would change its definition (driver, options, labels or external);")
 for (name, target), src in sorted(new_binds.items()):
     rel = os.path.relpath(src, root)
     k = kind(src)
