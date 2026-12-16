@@ -154,7 +154,7 @@ deploy lock (deploys and backups wait, and it refuses if one is running), then r
 commit is on `main`, directly extends the last successful deploy and changes nothing but `docker-compose.yml`
 (deploy content, theme or setup changes normally first, so none is skipped), and no failed deploy or rollback is
 pending. Still under the lock it backs up the database and uploads as `backups/premigrate-<commit>-<time>-<pid>.sql.gz`
-and `…-uploads.tgz`: names no other run can overwrite, checked with `gzip -t` and `tar -tzf`, which the nightly and deploy rotations leave alone (delete
+and `…-uploads.tgz`: names no other run can overwrite, both checked with `gzip -t` and the uploads archive with `tar -tzf`, which the nightly and deploy rotations leave alone (delete
 them by hand once the migration has proved itself). It checks the new `docker-compose.yml`, writes
 `.migrate-in-progress` (the target commit and that backup's name), fast-forwards the checkout and opens a shell:
 migrate there (copy the data, `docker compose up -d --remove-orphans`, check the site; do not edit tracked files or
@@ -162,8 +162,8 @@ move the checkout, a fix belongs in a new commit), then `exit`, or `exit 1` to s
 that shell exits successfully, the checkout is still exactly the commit with no tracked file changed, you type `yes`
 at the prompt, every service runs a container with the new configuration (Compose's config hash) that mounts the
 configured named volumes (by their resolved names) and bind sources at their targets, the `wpcli` service (profile
-`tools`, no running container) still binds the checkout's `scripts/` at `/scripts` and `content/` at `/content` and
-shares the wordpress service's mounts, and `/`, `/shop/` and `/guides/` load. Then `.migrate-in-progress` is removed. Otherwise it stops and says so: fix the cause and run
+`tools`, no running container) still binds the checkout's `scripts/` at `/scripts` and `content/` at `/content` with
+nothing mounted beneath them, and mounts every wordpress mount under `/var/www/html` from the same source, and `/`, `/shop/` and `/guides/` load. Then `.migrate-in-progress` is removed. Otherwise it stops and says so: fix the cause and run
 `tilegather-migrate <commit>` again, which resumes with the first run's backup (verified again) instead of dumping the
 half-migrated stack. While `.migrate-in-progress` exists, automatic deploys, the nightly backup and rollbacks refuse to run. To
 abandon a migration instead, undo it (restore from its backup if needed), `git reset --hard` the checkout to the last

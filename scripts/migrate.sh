@@ -26,11 +26,12 @@ WANT=${1:-}
 if ! [[ $WANT =~ ^[0-9a-f]{7,40}$ ]]; then echo "usage: $0 <commit>" >&2; exit 64; fi
 stop() { echo "STOP: $*" >&2; exit 1; }
 TMPFILES=()
-# backup_ok <id>: both files of the pair are nonempty and readable to the end (a truncated gzip fails gzip -t, and
-# the uploads archive must list).
+# backup_ok <id>: both files of the pair are nonempty and pass gzip -t (the whole compressed stream and its trailer),
+# and the uploads archive lists.
 backup_ok() {
   [ -s "backups/$1.sql.gz" ] && gzip -t "backups/$1.sql.gz" 2>/dev/null \
-    && [ -s "backups/$1-uploads.tgz" ] && tar -tzf "backups/$1-uploads.tgz" >/dev/null 2>&1
+    && [ -s "backups/$1-uploads.tgz" ] && gzip -t "backups/$1-uploads.tgz" 2>/dev/null \
+    && tar -tzf "backups/$1-uploads.tgz" >/dev/null 2>&1
 }
 trap 'rm -f "${TMPFILES[@]}"' EXIT
 
@@ -89,7 +90,7 @@ if [ -z "$RESUME" ]; then
   docker compose exec -T wordpress tar -C /var/www/html/wp-content -czf - uploads > "backups/.partial-$ID.tgz" \
     || stop "the uploads backup failed; nothing was changed"
   ID_PARTIAL=".partial-$ID"
-  { gzip -t "backups/$ID_PARTIAL.sql.gz" && [ -s "backups/$ID_PARTIAL.tgz" ] && tar -tzf "backups/$ID_PARTIAL.tgz" >/dev/null; } 2>/dev/null \
+  { gzip -t "backups/$ID_PARTIAL.sql.gz" && [ -s "backups/$ID_PARTIAL.tgz" ] && gzip -t "backups/$ID_PARTIAL.tgz" && tar -tzf "backups/$ID_PARTIAL.tgz" >/dev/null; } 2>/dev/null \
     || stop "the backup did not verify (gzip -t / tar -tzf); nothing was changed"
   ln "backups/.partial-$ID.sql.gz" "backups/$ID.sql.gz" && ln "backups/.partial-$ID.tgz" "backups/$ID-uploads.tgz" \
     || stop "could not publish the backup $ID; nothing was changed"
@@ -150,8 +151,9 @@ if missing:
     print("; ".join(missing)); sys.exit(1)
 '
 # The one-off WP-CLI service (profile tools) runs no container to inspect, but deploys run their imports in it:
-# it must still bind the checkout's scripts/ at /scripts and content/ at /content, and mount whatever it shares
-# with the wordpress service (the WordPress files volume, theme, mu-plugins) from the same source.
+# it must still bind the checkout's scripts/ at /scripts and content/ at /content with nothing mounted beneath them
+# (volume, bind, tmpfs, config or secret), and mount every wordpress mount under /var/www/html (the WordPress files
+# volume, theme, mu-plugins), and any other target the two share, from the same source.
 TOOLS=$(mktemp); TMPFILES+=("$TOOLS")
 docker compose --profile tools config --format json > "$TOOLS" || stop "docker compose --profile tools config failed: not recorded"
 WPCLI_CHECK='
@@ -168,6 +170,14 @@ def mounts(name):
             src = os.path.realpath(src)
         out[v.get("target")] = (kind, src)
     return out
+def targets(name):
+    svc = svcs.get(name) or {}
+    out = [v.get("target") for v in svc.get("volumes") or []]
+    tmpfs = svc.get("tmpfs") or []
+    out += [t.split(":")[0] for t in ([tmpfs] if isinstance(tmpfs, str) else tmpfs)]
+    out += [c.get("target") or "/" + str(c.get("source")) for c in svc.get("configs") or []]
+    out += [s.get("target") if str(s.get("target") or "").startswith("/") else "/run/secrets/" + str(s.get("target") or s.get("source")) for s in svc.get("secrets") or []]
+    return [t for t in out if t]
 if "wpcli" not in svcs:
     print("no wpcli service"); sys.exit(1)
 cli, wp = mounts("wpcli"), mounts("wordpress")
@@ -175,9 +185,11 @@ bad = []
 for target, sub in (("/scripts", "scripts"), ("/content", "content")):
     if cli.get(target) != ("bind", os.path.join(app, sub)):
         bad.append("%s is not %s/ of the checkout" % (target, sub))
+    bad += ["%s is mounted beneath %s" % (t, target) for t in targets("wpcli") if t.rstrip("/").startswith(target + "/")]
 for target, m in wp.items():
-    if target in cli and cli[target] != m:
-        bad.append("%s differs from the wordpress service" % target)
+    required = target == "/var/www/html" or target.startswith("/var/www/html/")
+    if (required or target in cli) and cli.get(target) != m:
+        bad.append("%s is not mounted as in the wordpress service" % target)
 if bad:
     print("; ".join(bad)); sys.exit(1)
 '
