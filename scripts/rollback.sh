@@ -69,7 +69,7 @@ main() {
       for i in $(seq 1 12); do
         # Both a complete transfer (curl exit 0) and HTTP 200: a 200 header followed by a cut-off body is a failure.
         if code=$(curl -s --connect-timeout 5 --max-time 20 -o /dev/null -w '%{http_code}' -H 'Host: tilegather.com' \
-            -H 'X-Forwarded-Proto: https' "http://127.0.0.1:${BIND_PORT:-38090}$path") && [ "$code" = 200 ]; then
+            -H 'X-Forwarded-Proto: https' "http://127.0.0.1:$port$path") && [ "$code" = 200 ]; then
           ok=yes; break
         fi
         sleep 5
@@ -84,11 +84,28 @@ main() {
     flushed=$(docker compose exec -T redis redis-cli FLUSHALL) || frc=$?
     if [ "$frc" != 0 ] || [ "$flushed" != OK ]; then echo "Redis flush failed (exit $frc): $flushed" >&2; exit 1; fi
   }
-  # shellcheck disable=SC1091
-  . ./.env
+  # env_get KEY: the value of KEY in ./.env, read the way Docker Compose reads it and never run as shell code (values
+  # such as SITE_TAGLINE=American mahjong accessories are fine unquoted there). The last assignment wins; an optional
+  # "export " prefix, surrounding quotes and a " #" comment after an unquoted value are dropped. Prints nothing if unset.
+  env_get() {
+    awk -v k="$1" '
+      { sub(/\r$/, "") }
+      $0 ~ ("^[[:space:]]*(export[[:space:]]+)?" k "[[:space:]]*=") {
+        v = $0; sub(/^[^=]*=[[:space:]]*/, "", v)
+        if (v ~ /^"/) { v = substr(v, 2); sub(/".*$/, "", v) }
+        else if (v ~ /^'\''/) { v = substr(v, 2); sub(/'\''.*$/, "", v) }
+        else { sub(/[[:space:]]+#.*$/, "", v); sub(/[[:space:]]+$/, "", v) }
+        val = v; found = 1
+      }
+      END { if (found) print val }' .env
+  }
   # Every docker compose call uses exactly this file: no automatic discovery of compose.yaml & co., no override files,
-  # whatever the checkout or .env holds (set after .env is read, so it cannot be overridden there).
+  # whatever the checkout or .env holds (Compose gives the environment precedence over .env).
   export COMPOSE_FILE=docker-compose.yml
+  if [ ! -f .env ]; then echo "$APP_DIR/.env is missing; nothing was changed" >&2; exit 3; fi
+  local port
+  port=$(env_get BIND_PORT); port=${port:-38090}
+  case "$port" in *[!0-9]*) echo "BIND_PORT in .env is not a port number; nothing was changed" >&2; exit 3 ;; esac
 
   local base done_attempt attempt dump phase="" i
   base=$(sed -n 1p .deployed-commit)

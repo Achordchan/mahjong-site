@@ -89,13 +89,31 @@ wpcli_clear() {
   esac
 }
 if ! wpcli_clear; then echo "ERROR: nothing was changed; deploy again once it is cleared."; exit 1; fi
-. ./.env
+# env_get KEY: the value of KEY in ./.env, read the way Docker Compose reads it and never run as shell code (values
+# such as SITE_TAGLINE=American mahjong accessories are fine unquoted there). The last assignment wins; an optional
+# "export " prefix, surrounding quotes and a " #" comment after an unquoted value are dropped. Prints nothing if unset.
+env_get() {
+  awk -v k="$1" '
+    { sub(/\r$/, "") }
+    $0 ~ ("^[[:space:]]*(export[[:space:]]+)?" k "[[:space:]]*=") {
+      v = $0; sub(/^[^=]*=[[:space:]]*/, "", v)
+      if (v ~ /^"/) { v = substr(v, 2); sub(/".*$/, "", v) }
+      else if (v ~ /^'\''/) { v = substr(v, 2); sub(/'\''.*$/, "", v) }
+      else { sub(/[[:space:]]+#.*$/, "", v); sub(/[[:space:]]+$/, "", v) }
+      val = v; found = 1
+    }
+    END { if (found) print val }' .env
+}
 # Every docker compose call uses exactly this file: no automatic discovery of compose.yaml & co., no override files,
-# whatever the checkout or .env holds (set after .env is read, so it cannot be overridden there).
+# whatever the checkout or .env holds (Compose gives the environment precedence over .env).
 export COMPOSE_FILE=docker-compose.yml
 log() { echo "[$(date -u +%H:%M:%S)] $*"; }
-# The public address the health check uses before a deploy counts as successful.
-if [ -z "${SITE_URL:-}" ]; then log "ERROR: SITE_URL is not set in .env; nothing was changed."; exit 1; fi
+if [ ! -f .env ]; then log "ERROR: $APP_DIR/.env is missing; nothing was changed."; exit 1; fi
+# The public address the health check uses before a deploy counts as successful, and the stack's local port.
+SITE_URL=$(env_get SITE_URL)
+BIND_PORT=$(env_get BIND_PORT); BIND_PORT=${BIND_PORT:-38090}
+if [ -z "$SITE_URL" ]; then log "ERROR: SITE_URL is not set in .env; nothing was changed."; exit 1; fi
+case "$BIND_PORT" in *[!0-9]*) log "ERROR: BIND_PORT in .env is not a port number; nothing was changed."; exit 1 ;; esac
 if [ -e .restore-in-progress ]; then
   log "ERROR: a full database rollback is unfinished ($(cat .restore-in-progress)); nothing was changed."
   log "Finish it on the server with: tilegather-rollback full"
@@ -335,7 +353,7 @@ check_url() {
 }
 PUBLIC=${SITE_URL%/}  # checked non-empty at the start
 for path in / /shop/ /guides/; do
-  check_url "page $path" -H 'Host: tilegather.com' -H 'X-Forwarded-Proto: https' "http://127.0.0.1:${BIND_PORT:-38090}$path" || exit 1
+  check_url "page $path" -H 'Host: tilegather.com' -H 'X-Forwarded-Proto: https' "http://127.0.0.1:$BIND_PORT$path" || exit 1
 done
 for path in / /shop/ /guides/; do
   check_url "public $PUBLIC$path" -L "$PUBLIC$path" || exit 1

@@ -38,9 +38,9 @@ wpcli_clear() {
   esac
 }
 if ! wpcli_clear; then echo "$(date '+%F %T') backup skipped: no backup tonight" >&2; exit 1; fi
-. ./.env
+# Nothing is read from .env here: the database settings are used inside the db container, where Compose set them.
 # Every docker compose call uses exactly this file: no automatic discovery of compose.yaml & co., no override files,
-# whatever the checkout or .env holds (set after .env is read, so it cannot be overridden there).
+# whatever the checkout or .env holds (Compose gives the environment precedence over .env).
 export COMPOSE_FILE=docker-compose.yml
 mkdir -p backups
 TS=$(date +%Y%m%d-%H%M)
