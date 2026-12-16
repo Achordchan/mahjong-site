@@ -92,7 +92,9 @@ main() {
   # The object cache lives in the site's own Redis container (WP_REDIS_HOST=redis); clear it there directly. Only
   # Redis's reply is compared (Compose warnings stay on stderr); the command must also succeed.
   flush_redis() {
-    local flushed frc=0
+    local flushed frc=0 _
+    # Redis may have just been recreated (and has no health check): it must answer PING first, for up to 30 s.
+    for _ in $(seq 1 15); do [ "$(docker compose exec -T redis redis-cli PING 2>/dev/null)" = PONG ] && break; sleep 2; done
     flushed=$(docker compose exec -T redis redis-cli FLUSHALL) || frc=$?
     if [ "$frc" != 0 ] || [ "$flushed" != OK ]; then echo "Redis flush failed (exit $frc): $flushed" >&2; exit 1; fi
   }

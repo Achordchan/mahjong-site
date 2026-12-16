@@ -325,3 +325,12 @@ origin/main -- scripts/setup-wordpress.sh scripts/import-content.php content/` (
 anything (say content merged before the runner and never deployed), the deploy refuses again: revert that too, or
 fix forward with a commit that keeps the runner's scripts.
 Once the runner has deployed successfully, a revert past it changes those scripts and is always refused: fix forward.
+
+### Tests
+
+`bash tests/deploy/run.sh` runs the deploy and rollback scripts against throwaway Git repositories, with docker and
+curl stubbed (Compose still renders the configuration, so the docker CLI with the compose plugin is needed): a
+successful deploy, a failed import with its retry and revert, a failed first backup, a file-backed config change
+with code rollback, an interrupted full restore, the refusals (stray files, binds outside the repository
+directories, `volumes_from`) and a revert to scripts older than the runner. The "Deploy script tests" workflow runs
+it on every pull request that changes the scripts.

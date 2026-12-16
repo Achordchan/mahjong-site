@@ -282,6 +282,12 @@ def mounts(d):
                     # Same directories as bind mounts: never .env, backups or other server-local files.
                     escapes.append(f"{kind_[:-1]} {k}: file {os.path.relpath(src, root)} is not under {', '.join(sorted(allowed))};")
     for name, svc in (cfg.get("services") or {}).items():
+        # Ways for a container to reach storage, devices or namespaces beyond the mounts checked here (another
+        # container's mounts, host devices, the host's processes or network): none is used by this stack.
+        for key in ("volumes_from", "devices", "device_cgroup_rules", "privileged", "cap_add", "security_opt",
+                    "pid", "ipc", "uts", "userns_mode", "network_mode", "cgroup_parent", "cgroup"):
+            if svc.get(key):
+                escapes.append(f"{name}: sets {key}, which an automatic deploy does not allow;")
         for t in svc.get("tmpfs") or []:
             every.add((name, t.split(":")[0].rstrip("/") or "/"))
         # configs and secrets are mounted as files too (default targets /<name> and /run/secrets/<name>).
@@ -634,6 +640,8 @@ fi
 # never get cached data that no longer matches the database. The deploy only succeeds if this worked.
 if [ "$DB_CHANGED" = yes ]; then
   # Only Redis's reply is compared (Compose warnings stay on stderr, in the log); the command must also succeed.
+  # Redis may have just been recreated (and has no health check): it must answer PING first, for up to 30 s.
+  for _ in $(seq 1 15); do [ "$(docker compose exec -T redis redis-cli PING 2>/dev/null)" = PONG ] && break; sleep 2; done
   frc=0; flushed=$(docker compose exec -T redis redis-cli FLUSHALL) || frc=$?
   if [ "$frc" != 0 ] || [ "$flushed" != OK ]; then log "ERROR: Redis flush failed (exit $frc): $flushed"; exit 1; fi
   log "object cache flushed"
