@@ -188,8 +188,12 @@ for path in / /shop/ /guides/; do check_page "$path" || { ok=no; break; }; done
 if [ "$ok" != yes ]; then exit 1; fi
 # Records the importer created are now part of a good deploy: stop tracking them for clean-up.
 if [ ${#SECTIONS[@]} -gt 0 ]; then
-  docker compose --profile tools run --rm -T wpcli wp option delete tg_import_created >/dev/null 2>&1 \
-    || log "WARNING: could not clear tg_import_created; records it lists are trashed if their source is later removed"
+  # Must succeed before the deploy counts as done: a stale list could later remove records of this good deploy.
+  # An option that is already absent is fine; a WP-CLI or database failure fails the deploy (retried next time).
+  if ! docker compose --profile tools run --rm -T wpcli wp eval \
+      'delete_option("tg_import_created"); if (get_option("tg_import_created", null) !== null) WP_CLI::error("tg_import_created is still set");'; then
+    log "ERROR: could not clear tg_import_created"; exit 1
+  fi
 fi
 echo "$NEW" > .deployed-commit.tmp
 mv .deployed-commit.tmp .deployed-commit

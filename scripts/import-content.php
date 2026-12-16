@@ -26,7 +26,7 @@ function tg_product_problem($d, $dir) {
     $is_num = function ($v) {
         if (is_int($v)) return $v >= 0;
         if (is_float($v)) return is_finite($v) && $v >= 0;
-        return is_string($v) && preg_match('/^\d+(\.\d+)?$/', $v) === 1;
+        return is_string($v) && preg_match('/^\d+(\.\d+)?$/D', $v) === 1;
     };
     $is_price = function ($v) use ($is_num) { return $is_num($v) && (float) $v > 0; };
     if (!is_array($d)) return 'not an object';
@@ -35,7 +35,7 @@ function tg_product_problem($d, $dir) {
     }
     // SKUs are ASCII letters, digits, '.', '_' and '-', so the case-insensitive comparison below matches how the
     // database (utf8mb4_unicode_ci) compares them; accented variants could otherwise collide unseen.
-    $sku_ok = function ($v) { return is_string($v) && preg_match('/^[A-Za-z0-9._-]+$/', $v) === 1; };
+    $sku_ok = function ($v) { return is_string($v) && preg_match('/^[A-Za-z0-9._-]+$/D', $v) === 1; };
     if (!$sku_ok($d['sku'])) return "SKU {$d['sku']} must use only A-Z, a-z, 0-9, '.', '_' and '-'";
     if (!is_file("$dir/{$d['description_file']}")) return "description file {$d['description_file']} not found";
     if (!$is_num($d['weight'] ?? null)) return 'missing or invalid weight';
@@ -45,8 +45,12 @@ function tg_product_problem($d, $dir) {
     }
     if (!is_array($d['gallery'] ?? null) || !array_is_list($d['gallery']) || count(array_filter($d['gallery'], $is_str)) !== count($d['gallery'])) return 'gallery must be a list of file names';
     if (isset($d['upsells']) && (!is_array($d['upsells']) || !array_is_list($d['upsells']) || count(array_filter($d['upsells'], $is_str)) !== count($d['upsells']))) return 'upsells must be a list of SKUs';
-    if (empty($d['variations'])) return $is_price($d['price'] ?? null) ? '' : 'missing or invalid price';
-    if (!is_array($d['variations'])) return 'variations must be a list';
+    // No variations (absent, null or []) means a simple product; anything else must be a non-empty list, because
+    // the saving code reads variations[0] for the default option.
+    if (($d['variations'] ?? null) === null || $d['variations'] === []) {
+        return $is_price($d['price'] ?? null) ? '' : 'missing or invalid price';
+    }
+    if (!is_array($d['variations']) || !array_is_list($d['variations'])) return 'variations must be a list';
     $names = $d['attributes'] ?? (isset($d['attribute']) ? [$d['attribute']] : null);
     if (!is_array($names) || !$names) return 'missing attribute(s)';
     foreach ($d['variations'] as $j => $v) {
@@ -70,18 +74,30 @@ function tg_note_created($kind, $key, $id) {
     $list[] = ['kind' => $kind, 'key' => $key, 'id' => (int) $id];
     update_option('tg_import_created', $list, false);
 }
+// Call it only with the complete set of source keys for $kind (every source file read and valid): a key missing
+// because its source failed validation would otherwise remove a record whose source still exists.
+// Idempotent: a record already gone (or already in the trash) counts as removed, and the list is saved after each
+// removal, so an interrupted run never leaves an entry that fails on every retry.
 function tg_reconcile_created($kind, $current_keys) {
     $list = get_option('tg_import_created', []);
-    if (!$list) return;
-    $keep = [];
-    foreach ($list as $e) {
-        if ($e['kind'] !== $kind || in_array($e['key'], $current_keys, true)) { $keep[] = $e; continue; }
-        if ($kind === 'category') $r = wp_delete_term($e['id'], 'product_cat');
-        else $r = wp_trash_post($e['id']);
-        if (!$r || is_wp_error($r)) { tg_warn("could not remove $kind {$e['key']} (#{$e['id']}) created by a failed deploy"); $keep[] = $e; }
-        else WP_CLI::log("removed $kind {$e['key']} (#{$e['id']}): created by a failed deploy, no longer in the repository");
+    if (!is_array($list) || !$list) return;
+    foreach ($list as $i => $e) {
+        if (($e['kind'] ?? '') !== $kind || in_array($e['key'] ?? null, $current_keys, true)) continue;
+        if ($kind === 'category') {
+            $gone = !term_exists((int) $e['id'], 'product_cat');
+            $r = $gone ? true : wp_delete_term((int) $e['id'], 'product_cat');
+        } else {
+            $post = get_post((int) $e['id']);
+            $gone = !$post || $post->post_status === 'trash';
+            $r = $gone ? true : wp_trash_post((int) $e['id']);
+        }
+        if (!$r || is_wp_error($r)) { tg_warn("could not remove $kind {$e['key']} (#{$e['id']}) created by a failed deploy"); continue; }
+        if (!$gone) WP_CLI::log("removed $kind {$e['key']} (#{$e['id']}): created by a failed deploy, no longer in the repository");
+        unset($list[$i]);
+        if (!update_option('tg_import_created', array_values($list), false) && get_option('tg_import_created') != array_values($list)) {
+            tg_warn('could not update tg_import_created'); return;
+        }
     }
-    update_option('tg_import_created', $keep, false);
 }
 // Optional JSON file: missing -> [], present but not a JSON object/array -> counted failure and [].
 function tg_json($file) {
@@ -92,13 +108,16 @@ function tg_json($file) {
 }
 $dir = '/content/categories';
 // Parents first: a category whose parent does not exist yet waits for a later pass, so file order does not matter.
-$cats = [];
+$cats = []; $cats_invalid = 0;
 foreach ($tg_do('categories') ? glob("$dir/*.json") : [] as $file) {
     $d = json_decode(file_get_contents($file), true);
-    if (!is_array($d) || empty($d['slug']) || !is_string($d['name'] ?? null) || trim($d['name']) === '') { tg_warn("skip $file: invalid JSON, no slug or no name"); continue; }
+    if (!is_array($d) || !is_string($d['slug'] ?? null) || $d['slug'] === '' || !is_string($d['name'] ?? null) || trim($d['name']) === '') {
+        tg_warn("skip $file: invalid JSON, no slug or no name"); $cats_invalid++; continue;
+    }
     $cats[] = $d;
 }
-if ($tg_do('categories')) tg_reconcile_created('category', array_column($cats, 'slug'));
+// Removing a category also drops its product links, so do it only when every category source is valid.
+if ($tg_do('categories') && !$cats_invalid) tg_reconcile_created('category', array_column($cats, 'slug'));
 $ordered = [];
 while ($cats) {
     $known = array_column($ordered, 'slug');
@@ -259,8 +278,10 @@ $products = [];
 if ($tg_do('products')) {
     if (!function_exists('wc_get_product')) WP_CLI::error('products section requested but WooCommerce is not active');
     if (!is_file($pfile)) WP_CLI::error("products section requested but $pfile is missing");
+    $failures_before = $GLOBALS['tg_failures'];
     $products = tg_json($pfile);
     if (!array_is_list($products)) { tg_warn("$pfile must be a JSON list of products"); $products = []; }
+    $catalog_read = $GLOBALS['tg_failures'] === $failures_before; // false: invalid JSON or not a list
     // Validate the whole catalog first; one bad record stops the products section before anything is saved.
     $bad = 0; $seen = [];
     foreach ($products as $i => $d) {
@@ -279,10 +300,11 @@ if ($tg_do('products')) {
         if ($problem !== '') { tg_warn("$pfile item $i" . (is_array($d) && isset($d['sku']) ? " ({$d['sku']})" : '') . ": $problem"); $bad++; }
     }
     if ($bad) $products = [];
+    // A valid catalog, even an empty one, is the complete set of products: reconcile against it.
+    if ($catalog_read && !$bad) tg_reconcile_created('product', array_column($products, 'sku'));
 }
 $saved = [];
 if ($products) {
-    tg_reconcile_created('product', array_column($products, 'sku'));
     foreach ($products as $d) {
         // Every image the product uses must resolve before anything is saved; otherwise its current images stay.
         $refs = array_merge([$d['image']], $d['gallery'], array_column($d['variations'] ?? [], 'image'));
