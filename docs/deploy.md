@@ -149,14 +149,20 @@ tilegather-migrate <commit>   # the pushed commit with the new docker-compose.ym
 ```
 
 Mounts are compared with the last successful deploy (line 1 of `.deployed-commit`), so the migration must end by
-recording its commit there; the script does that, and only when everything before it worked. It refuses, changing
-nothing, unless the commit is on `main`, directly extends the last successful deploy and changes nothing but
-`docker-compose.yml` (deploy content, theme or setup changes normally first, so none is skipped), and no failed
-deploy or rollback is pending. It then runs the nightly backup, takes the deploy lock (deploys and backups wait),
-fast-forwards the checkout and opens a shell: migrate there (copy the data, `docker compose up -d --remove-orphans`,
-check the site) and `exit`. Only if `/`, `/shop/` and `/guides/` then load does it record the commit; otherwise it
-stops and says so (fix and run it again, or undo the migration and reset the checkout to the last deploy). The
-migration commit's own automatic deploy waits for the lock and then finds the server already at that commit.
+recording its commit there; the script does that, and only when every step before it worked. It first takes the
+deploy lock (deploys and backups wait, and it refuses if one is running), then refuses, changing nothing, unless the
+commit is on `main`, directly extends the last successful deploy and changes nothing but `docker-compose.yml`
+(deploy content, theme or setup changes normally first, so none is skipped), and no failed deploy or rollback is
+pending. Still under the lock it backs up the database and uploads as `backups/premigrate-<commit>-<time>-<pid>.sql.gz`
+and `…-uploads.tgz`: names no other run can overwrite, which the nightly and deploy rotations leave alone (delete
+them by hand once the migration has proved itself); a retry after the checkout has moved keeps the first run's
+backup instead of taking another. It checks the new `docker-compose.yml`, fast-forwards the checkout and opens a
+shell: migrate there (copy the data, `docker compose up -d --remove-orphans`, check the site), then `exit`, or
+`exit 1` to stop. The commit is recorded only if that shell exits successfully, you type `yes` at the prompt, every
+service runs a container with the new configuration (Compose's config hash) and `/`, `/shop/` and `/guides/` load;
+otherwise it stops and says so (fix and run it again, or undo the migration and reset the checkout to the last
+deploy). The migration commit's own automatic deploy waits for the lock and then finds the server already at that
+commit.
 
 ## Rollback
 
