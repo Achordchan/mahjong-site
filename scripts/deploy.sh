@@ -278,6 +278,9 @@ def mounts(d):
                 src = os.path.realpath(os.path.abspath(c["file"]))
                 if not (src.startswith(root + os.sep) and os.path.isfile(src)):
                     escapes.append(f"{kind_[:-1]} {k}: file {c['file']} is not a file inside the checkout ({src});")
+                elif os.path.relpath(src, root).split(os.sep)[0] not in allowed:
+                    # Same directories as bind mounts: never .env, backups or other server-local files.
+                    escapes.append(f"{kind_[:-1]} {k}: file {os.path.relpath(src, root)} is not under {', '.join(sorted(allowed))};")
     for name, svc in (cfg.get("services") or {}).items():
         for t in svc.get("tmpfs") or []:
             every.add((name, t.split(":")[0].rstrip("/") or "/"))
@@ -387,11 +390,23 @@ fi
 if ! FILE_BINDS=$(docker compose --project-directory "$CHECK_DIR" -f "$CHECK_DIR/docker-compose.yml" config --format json \
     | python3 -I -c 'import json, os, sys
 root = os.path.realpath(sys.argv[1])
-for name, svc in (json.load(sys.stdin).get("services") or {}).items():
-    for v in svc.get("volumes") or []:
-        src = os.path.realpath(v.get("source") or "")
-        if v.get("type") == "bind" and os.path.isfile(src) and src.startswith(root + os.sep):
-            print(name, os.path.relpath(src, root))
+cfg = json.load(sys.stdin)
+for name, svc in (cfg.get("services") or {}).items():
+    srcs = [v.get("source") or "" for v in svc.get("volumes") or [] if v.get("type") == "bind"]
+    # File-backed configs and secrets are bind-mounted files too.
+    for kind in ("configs", "secrets"):
+        for c in svc.get(kind) or []:
+            c = c if isinstance(c, dict) else {"source": c}
+            srcs.append(((cfg.get(kind) or {}).get(c.get("source") or "") or {}).get("file") or "")
+    for s in srcs:
+        src = os.path.realpath(s) if s else ""
+        if src and os.path.isfile(src) and src.startswith(root + os.sep):
+            rel = os.path.relpath(src, root)
+            # One record per line, service and path separated by a tab: a name that cannot be written that way
+            # exactly (control characters, surrounding spaces) is refused rather than silently misread.
+            if any(ord(ch) < 32 or ord(ch) == 127 for ch in name + rel) or rel != rel.strip() or name != name.strip():
+                sys.exit(f"mounted file {rel!r} of {name!r} has a name the deploy cannot track")
+            print(f"{name}\t{rel}")
 ' "$CHECK_DIR"); then
   rm -rf "$CHECK_PARENT"; log "ERROR: could not list the file mounts of ${NEW:0:7}; nothing was changed."; exit 1
 fi
@@ -453,8 +468,8 @@ OPS=()
 [ -s .deploy-pending ] && mapfile -t OPS < .deploy-pending
 if changed caddy/; then OPS+=(recreate:caddy); fi
 if changed php/; then OPS+=(recreate:wordpress); fi
-while read -r svc rel; do
-  if [ -n "$svc" ] && changed "$rel"; then OPS+=("recreate:$svc"); fi
+while IFS=$'\t' read -r svc rel; do
+  if [ -n "$svc" ] && changed ":(literal)$rel"; then OPS+=("recreate:$svc"); fi
 done <<< "$FILE_BINDS"
 if changed wp-content/; then OPS+=(reload:php); fi
 if [ "$FULL" = yes ] || changed scripts/setup-wordpress.sh; then OPS+=(setup); fi

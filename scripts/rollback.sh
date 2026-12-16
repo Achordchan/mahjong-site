@@ -212,7 +212,17 @@ print("\n".join(sorted({(vols.get(v["source"]) or {}).get("name") or v["source"]
     git reset --hard "$base"
     # --remove-orphans: services that only the failed commit's docker-compose.yml defined go too.
     docker compose up -d --remove-orphans
-    docker compose up -d --force-recreate --no-deps caddy wordpress
+    # Recreated, so they mount the restored files again (Docker keeps a mounted file's old version): caddy and
+    # wordpress always, and every other service the failed deploy planned to recreate because a file it mounts
+    # changed, if the restored commit still runs it.
+    local recreate=(caddy wordpress) active svc
+    active=$(docker compose config --services)
+    while read -r svc; do
+      if [ -n "$svc" ] && [ "$svc" != caddy ] && [ "$svc" != wordpress ] && grep -qxF -- "$svc" <<< "$active"; then
+        recreate+=("$svc")
+      fi
+    done < <(sed -n 's/^recreate://p' .deploy-pending 2>/dev/null)
+    docker compose up -d --force-recreate --no-deps "${recreate[@]}"
     # The failed deploy (or a WP-CLI run it left behind) may have written to the database without reaching its own
     # Redis flush: clear the object cache so the storefront shows what the database holds.
     flush_redis

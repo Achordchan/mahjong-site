@@ -43,7 +43,7 @@ even if a later commit reverts the files) needs:
 | `scripts/import-content.php` | every import section |
 | `scripts/setup-wordpress.sh` | `setup-wordpress.sh` |
 | `caddy/`, `php/` | recreate the caddy / wordpress container |
-| any single file a running service bind-mounts | recreate that service (Docker keeps the file it mounted) |
+| any single file a running service bind-mounts (also a file-backed config or secret) | recreate that service (Docker keeps the file it mounted); `tilegather-rollback code` recreates it again |
 | `wp-content/` (theme, mu-plugins) | graceful PHP-FPM reload so OPcache drops old code before the health check |
 
 After `setup-wordpress.sh` or an import (also a failed one) the site's Redis object cache is flushed
@@ -148,7 +148,7 @@ bind of a host directory, or external), or drops, moves or changes the kind of a
 written that way or reached through a symlink, is refused (the stack mounts nothing of the other applications), so is
 one that is not under `caddy/`, `content/`, `php/`, `scripts/` or `wp-content/` (the checkout root itself holds `.env`,
 the backups and the deploy state), and a symlink to another file of the checkout counts as a move. File-backed configs
-and secrets must be files inside the checkout, and one volume may not be declared twice with different settings. It
+and secrets must be files under the same directories, and one volume may not be declared twice with different settings. It
 also stops while a directory the stack mounts from the checkout (`caddy/`, `content/`, `php/`, `scripts/`,
 `wp-content/`) holds a file Git does not track, ignored files included: WP-CLI would import it, or WordPress load it, as
 if it had been reviewed (checked again just before setup and imports). A deploy whose first backup fails leaves no
