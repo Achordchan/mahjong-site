@@ -195,30 +195,49 @@ if ! { mkdir "$CHECK_DIR" && GIT_INDEX_FILE="$CHECK_PARENT/index" git read-tree 
        && cp -p --remove-destination .env "$CHECK_DIR/.env"; }; then
   rm -rf "$CHECK_PARENT"; log "ERROR: could not check out ${NEW:0:7} to check its Compose file; nothing was changed."; exit 1
 fi
-if ! docker compose --project-directory "$CHECK_DIR" -f "$CHECK_DIR/docker-compose.yml" config -q; then
+if ! docker compose --project-directory "$CHECK_DIR" -f "$CHECK_DIR/docker-compose.yml" --profile tools --profile '*' \
+     config -q; then
   rm -rf "$CHECK_PARENT"; log "ERROR: docker-compose.yml at ${NEW:0:7} is invalid with that commit's files; nothing was changed."; exit 1
 fi
 # Compose does not require bind-mount sources to exist (it would create an empty directory in place of a missing
-# file such as php/zz-site.ini). Every bind source inside this directory must exist in the new commit's files.
+# file such as php/zz-site.ini), nor that they are of the right kind. For every service, including those behind a
+# profile (wpcli, used by setup and imports), every bind source inside the new commit's directory must exist there,
+# and must still be a file or a directory as the live mount of the same service and target is.
 read -r -d '' BIND_CHECK <<'PY' || true
-import json, os, sys
-cfg = json.load(sys.stdin)
-root = os.path.abspath(sys.argv[1])
-for name, svc in sorted((cfg.get("services") or {}).items()):
-    for v in svc.get("volumes") or []:
-        if v.get("type") != "bind":
-            continue
-        src = os.path.abspath(v.get("source") or "")
-        if (src == root or src.startswith(root + os.sep)) and not os.path.exists(src):
-            print(name + ": " + os.path.relpath(src, root))
+import json, os, subprocess, sys
+
+def binds(d):
+    out = subprocess.run(["docker", "compose", "--project-directory", d, "-f", os.path.join(d, "docker-compose.yml"),
+                          "--profile", "tools", "--profile", "*", "config", "--format", "json"],
+                         stdout=subprocess.PIPE, check=True).stdout
+    root = os.path.abspath(d)
+    found = {}
+    for name, svc in (json.loads(out).get("services") or {}).items():
+        for v in svc.get("volumes") or []:
+            src = os.path.abspath(v.get("source") or "")
+            if v.get("type") == "bind" and (src == root or src.startswith(root + os.sep)):
+                found[(name, v.get("target") or "")] = src
+    return root, found
+
+def kind(p):
+    return "file" if os.path.isfile(p) else "directory" if os.path.isdir(p) else None
+
+_, live = binds(sys.argv[1])
+root, new = binds(sys.argv[2])
+for (name, target), src in sorted(new.items()):
+    rel = os.path.relpath(src, root)
+    k = kind(src)
+    if k is None:
+        print(f"{name}: {rel} is missing;")
+    elif (name, target) in live and kind(live[(name, target)]) not in (None, k):
+        print(f"{name}: {rel} is a {k} but the live mount at {target} is a {kind(live[(name, target)])};")
 PY
-if ! MISSING=$(docker compose --project-directory "$CHECK_DIR" -f "$CHECK_DIR/docker-compose.yml" config --format json \
-     | python3 -I -c "$BIND_CHECK" "$CHECK_DIR"); then
+if ! BAD_BINDS=$(python3 -I -c "$BIND_CHECK" "$APP_DIR" "$CHECK_DIR"); then
   rm -rf "$CHECK_PARENT"; log "ERROR: could not list the bind mounts of ${NEW:0:7}; nothing was changed."; exit 1
 fi
-if [ -n "$MISSING" ]; then
+if [ -n "$BAD_BINDS" ]; then
   rm -rf "$CHECK_PARENT"
-  log "ERROR: ${NEW:0:7} bind-mounts files it does not contain: $(echo $MISSING); nothing was changed."; exit 1
+  log "ERROR: ${NEW:0:7} has unusable bind-mount sources: $(echo $BAD_BINDS) nothing was changed."; exit 1
 fi
 # The Compose project name decides which containers and named volumes (the database!) the stack uses. A commit that
 # changed it would start a second, empty stack beside the live one (which could keep answering the health checks),
