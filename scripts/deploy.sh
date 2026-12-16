@@ -53,6 +53,13 @@ OLD=$(git rev-parse HEAD)
 # First run: the checkout is the last deployed state (it was updated only by hand until now).
 [ -s .deployed-commit ] || git rev-parse HEAD > .deployed-commit
 BASE=$(cat .deployed-commit)
+# .deploy-pending and .rollback-dump belong to the attempt that started from the commit in .deploy-attempt-base.
+# If that is no longer the last deployed commit, the attempt did succeed and was interrupted while finishing (after
+# .deployed-commit was written): its leftovers must not make this deploy redo its steps or keep its old dump.
+if [ -s .deploy-attempt-base ] && [ "$(cat .deploy-attempt-base)" != "$BASE" ]; then
+  log "clearing leftovers of a deploy that finished (it started from $(cut -c1-7 .deploy-attempt-base))"
+  rm -f .deploy-pending .rollback-dump .deploy-attempt-base
+fi
 git fetch --quiet origin "$BRANCH"
 NEW=$(git rev-parse FETCH_HEAD)
 log "server at ${OLD:0:7}, last deployed ${BASE:0:7}, origin/$BRANCH at ${NEW:0:7}, full sync: $FULL"
@@ -75,6 +82,9 @@ for c in "$OLD" "$BASE"; do
   fi
 done
 
+# Recorded before any other attempt state, so the leftovers check above can always tell whose state it is.
+if [ ! -s .deploy-attempt-base ]; then echo "$BASE" > .deploy-attempt-base.tmp && mv .deploy-attempt-base.tmp .deploy-attempt-base; fi
+
 # Backups hold customer data: readable by root only.
 TS=$(date +%Y%m%d-%H%M%S)
 # take_dump <timestamp>: dump the database to backups/db-predeploy-<timestamp>.sql.gz; returns non-zero on failure.
@@ -85,12 +95,13 @@ take_dump() (
   # Written under a temporary name and renamed only when the whole dump succeeded, so an interrupted dump is never
   # mistaken for the newest db-predeploy-*.sql.gz.
   trap 'rm -f "backups/.partial-$1.sql.gz"' EXIT
-  docker compose exec -T db mariadb-dump -u"$DB_USER" -p"$DB_PASSWORD" --single-transaction --quick "$DB_NAME" \
+  # The password goes through MYSQL_PWD inside the container, never on a command line (visible in ps).
+  docker compose exec -T db sh -c 'MYSQL_PWD="$MARIADB_PASSWORD" exec mariadb-dump -u"$MARIADB_USER" --single-transaction --quick "$MARIADB_DATABASE"' \
     | gzip > "backups/.partial-$1.sql.gz" || exit 1
   mv "backups/.partial-$1.sql.gz" "backups/db-predeploy-$1.sql.gz" || exit 1
   log "database backup backups/db-predeploy-$1.sql.gz"
 )
-dump_ok() { [ -s "$1" ] && gzip -t "$1" 2>/dev/null; }
+dump_ok() { [ -f "$1" ] && [ -s "$1" ] && gzip -t "$1" 2>/dev/null; }
 db_up() { docker compose exec -T db healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1; }
 DB_RECOVERY=no
 if ! take_dump "$TS"; then
@@ -216,6 +227,6 @@ for path in / /shop/ /guides/; do check_page "$path" || { ok=no; break; }; done
 if [ "$ok" != yes ]; then exit 1; fi
 echo "$NEW" > .deployed-commit.tmp
 mv .deployed-commit.tmp .deployed-commit
-rm -f .deploy-pending .rollback-dump
+rm -f .deploy-pending .rollback-dump .deploy-attempt-base
 trap - EXIT
 log "deployed $(git log -1 --format='%h %s') (/, /shop/, /guides/ return 200)"

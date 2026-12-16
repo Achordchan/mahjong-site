@@ -13,3 +13,5 @@ local/
 .rollback-dump
 .rollback-dump.tmp
 .compose-check.*
+.deploy-attempt-base
+.deploy-attempt-base.tmp

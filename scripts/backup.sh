@@ -7,7 +7,8 @@ cd "$(dirname "$0")/.."
 . ./.env
 mkdir -p backups
 TS=$(date +%Y%m%d-%H%M)
-docker compose exec -T db mariadb-dump -u"$DB_USER" -p"$DB_PASSWORD" --single-transaction --quick "$DB_NAME" | gzip > "backups/db-$TS.sql.gz"
+# Password via MYSQL_PWD inside the container, so it never appears on a command line.
+docker compose exec -T db sh -c 'MYSQL_PWD="$MARIADB_PASSWORD" exec mariadb-dump -u"$MARIADB_USER" --single-transaction --quick "$MARIADB_DATABASE"' | gzip > "backups/db-$TS.sql.gz"
 docker compose exec -T wordpress tar -C /var/www/html/wp-content -czf - uploads > "backups/uploads-$TS.tgz"
 find backups -name 'db-*.sql.gz' -mtime +14 -delete
 find backups -name 'uploads-*.tgz' -mtime +14 -delete

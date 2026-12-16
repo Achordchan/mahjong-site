@@ -103,7 +103,7 @@ back exactly (this also undoes orders and edits made since it was taken, so chec
 object cache so WordPress stops serving values cached from the failed deploy:
 
 ```
-gunzip -c <dump> | docker compose exec -T db sh -c 'mariadb -u"$MARIADB_USER" -p"$MARIADB_PASSWORD" "$MARIADB_DATABASE"'
+gunzip -c <dump> | docker compose exec -T db sh -c 'MYSQL_PWD="$MARIADB_PASSWORD" exec mariadb -u"$MARIADB_USER" "$MARIADB_DATABASE"'
 docker compose --profile tools run --rm -T wpcli wp cache flush
 ```
 
