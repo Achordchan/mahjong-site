@@ -250,6 +250,8 @@ fi
 read -r -d '' MOUNT_CHECK <<'PY' || true
 import json, os, subprocess, sys
 
+allowed = set(sys.argv[3].split())
+
 def mounts(d):
     out = subprocess.run(["docker", "compose", "--project-directory", d, "-f", os.path.join(d, "docker-compose.yml"),
                           "--profile", "tools", "--profile", "*", "config", "--format", "json"],
@@ -291,8 +293,14 @@ def mounts(d):
             if v.get("type") == "bind":
                 given = os.path.abspath(v.get("source") or "")
                 src = os.path.realpath(given)
-                if src == root or src.startswith(root + os.sep):
+                if src.startswith(root + os.sep):
                     binds[key] = src
+                    if os.path.relpath(src, root).split(os.sep)[0] not in allowed:
+                        # The checkout root also holds .env, backups/, .git and the deploy state; the stack mounts
+                        # only the repository directories checked for stray files (MOUNTED_PATHS).
+                        escapes.append(f"{name}: bind source {os.path.relpath(src, root)} is not under {', '.join(sorted(allowed))};")
+                elif src == root:
+                    escapes.append(f"{name}: bind source {v.get('source')} is the whole checkout (with .env and backups);")
                 else:
                     # This server runs other applications: the stack mounts nothing from outside its own checkout.
                     escapes.append(f"{name}: bind source {os.path.relpath(given, os.path.abspath(d))} resolves to {src}, outside the checkout;")
@@ -342,7 +350,7 @@ for (name, target) in sorted(new_every - live_every):
         if n == name and target.startswith(t.rstrip("/") + "/"):
             print(f"{name}: a new mount at {target} would hide part of the live mount at {t};")
 PY
-if ! BAD_MOUNTS=$(python3 -I -c "$MOUNT_CHECK" "$REF_DIR" "$CHECK_DIR"); then
+if ! BAD_MOUNTS=$(python3 -I -c "$MOUNT_CHECK" "$REF_DIR" "$CHECK_DIR" "${MOUNTED_PATHS[*]}"); then
   rm -rf "$CHECK_PARENT"; log "ERROR: could not list the mounts of ${NEW:0:7}; nothing was changed."; exit 1
 fi
 if [ -n "$BAD_MOUNTS" ]; then
@@ -373,6 +381,19 @@ print("\n".join(sorted({(vols.get(v["source"]) or {}).get("name") or v["source"]
                          if v.get("type") == "volume" and v.get("source")})))
 '); then
   rm -rf "$CHECK_PARENT"; log "ERROR: could not list the volumes of the live stack; nothing was changed."; exit 1
+fi
+# Single files bind-mounted into the services a plain docker compose up runs: Docker keeps the file it mounted, so a
+# container only sees a new version of one when it is recreated (directories show their new files at once).
+if ! FILE_BINDS=$(docker compose --project-directory "$CHECK_DIR" -f "$CHECK_DIR/docker-compose.yml" config --format json \
+    | python3 -I -c 'import json, os, sys
+root = os.path.realpath(sys.argv[1])
+for name, svc in (json.load(sys.stdin).get("services") or {}).items():
+    for v in svc.get("volumes") or []:
+        src = os.path.realpath(v.get("source") or "")
+        if v.get("type") == "bind" and os.path.isfile(src) and src.startswith(root + os.sep):
+            print(name, os.path.relpath(src, root))
+' "$CHECK_DIR"); then
+  rm -rf "$CHECK_PARENT"; log "ERROR: could not list the file mounts of ${NEW:0:7}; nothing was changed."; exit 1
 fi
 rm -rf "$CHECK_PARENT"
 if [ -z "$CUR_PROJECT" ] || [ "$CUR_PROJECT" != "$NEW_PROJECT" ]; then
@@ -415,6 +436,45 @@ if [ -n "$STACK_VOLUMES" ]; then
       exit 1
     fi
   done <<< "$STACK_VOLUMES"
+fi
+
+# Work to do = what changed since the last successful deploy, plus anything a failed deploy left pending
+# (.deploy-pending). Keeping the pending list matters when a later commit reverts a partly applied one: the diff
+# from the last good commit is then empty, but the half-applied import or config still has to be redone.
+# Paths are compared with pathspecs, so Git's quoting of unusual file names cannot hide a change.
+# git diff --quiet: 0 = no change, 1 = changed, anything else = Git error, which stops the deploy (inside the
+# planning below a failed comparison must not be read as "changed" and trigger setup or a full import).
+changed() {
+  local rc=0
+  git diff --quiet "$BASE" "$NEW" -- "$@" || rc=$?
+  case $rc in 0) return 1 ;; 1) return 0 ;; *) log "ERROR: git diff failed ($rc) for $*"; exit 1 ;; esac
+}
+OPS=()
+[ -s .deploy-pending ] && mapfile -t OPS < .deploy-pending
+if changed caddy/; then OPS+=(recreate:caddy); fi
+if changed php/; then OPS+=(recreate:wordpress); fi
+while read -r svc rel; do
+  if [ -n "$svc" ] && changed "$rel"; then OPS+=("recreate:$svc"); fi
+done <<< "$FILE_BINDS"
+if changed wp-content/; then OPS+=(reload:php); fi
+if [ "$FULL" = yes ] || changed scripts/setup-wordpress.sh; then OPS+=(setup); fi
+for s in categories pages posts products; do
+  if [ "$FULL" = yes ] || changed scripts/import-content.php "content/$s/"; then OPS+=("import:$s"); fi
+done
+# Planned before the backup and any attempt state, so a refusal below leaves the pending list and recovery point as
+# they were. Written to .deploy-pending only after the backup (below).
+planned() { [ ${#OPS[@]} -gt 0 ] && printf '%s\n' "${OPS[@]}" | grep -x -- "$1" >/dev/null; }
+# Setup and imports run the commit's own scripts. A commit from before this runner (say a revert past it after a
+# failed deploy, with the failed attempt's setup and imports still pending) has versions that deleted files on a live
+# site or imported without reporting failures: never run those automatically. See Rollback in docs/deploy.md.
+# grep reads to the end (no -q), so git show never dies of SIGPIPE under pipefail on a large script.
+contract_ok() { git show "$NEW:$1" | grep 'tilegather-deploy-contract: 1$' >/dev/null; }
+if { planned setup && ! contract_ok scripts/setup-wordpress.sh; } \
+    || { planned 'import:.*' && ! contract_ok scripts/import-content.php; }; then
+  log "ERROR: ${NEW:0:7} has setup or import scripts from before this deploy runner, and steps are pending for them"
+  log "(${OPS[*]}); they are not run automatically. Nothing was changed."
+  log "See \"Reverting past the deploy runner\" in docs/deploy.md."
+  exit 1
 fi
 
 # Backups hold customer data: readable by root only.
@@ -483,42 +543,10 @@ ROLLBACK_DUMP=$(cat .rollback-dump)
 # disk (the nightly scripts/backup.sh keeps its own copies for 14 days).
 ls -1t backups/predeploy-*.sql.gz 2>/dev/null | { grep -vxF "$ROLLBACK_DUMP" || true; } | tail -n +$((KEEP_BACKUPS + 1)) | xargs -r rm -f
 
-# Work to do = what changed since the last successful deploy, plus anything a failed deploy left pending
-# (.deploy-pending). Keeping the pending list matters when a later commit reverts a partly applied one: the diff
-# from the last good commit is then empty, but the half-applied import or config still has to be redone.
-# Paths are compared with pathspecs, so Git's quoting of unusual file names cannot hide a change.
-# git diff --quiet: 0 = no change, 1 = changed, anything else = Git error, which stops the deploy (inside the
-# planning below a failed comparison must not be read as "changed" and trigger setup or a full import).
-changed() {
-  local rc=0
-  git diff --quiet "$BASE" "$NEW" -- "$@" || rc=$?
-  case $rc in 0) return 1 ;; 1) return 0 ;; *) log "ERROR: git diff failed ($rc) for $*"; exit 1 ;; esac
-}
-OPS=()
-[ -s .deploy-pending ] && mapfile -t OPS < .deploy-pending
-if changed caddy/; then OPS+=(recreate:caddy); fi
-if changed php/; then OPS+=(recreate:wordpress); fi
-if changed wp-content/; then OPS+=(reload:php); fi
-if [ "$FULL" = yes ] || changed scripts/setup-wordpress.sh; then OPS+=(setup); fi
-for s in categories pages posts products; do
-  if [ "$FULL" = yes ] || changed scripts/import-content.php "content/$s/"; then OPS+=("import:$s"); fi
-done
 if [ ${#OPS[@]} -gt 0 ]; then printf '%s\n' "${OPS[@]}" | sort -u > .deploy-pending.tmp; else : > .deploy-pending.tmp; fi
 mv .deploy-pending.tmp .deploy-pending
 has() { grep -qx "$1" .deploy-pending; }
 log "to apply: $(tr '\n' ' ' < .deploy-pending)"
-# Setup and imports run the commit's own scripts. A commit from before this runner (say a revert past it after a
-# failed deploy, with the failed attempt's setup and imports still pending) has versions that deleted files on a live
-# site or imported without reporting failures: never run those automatically. See Rollback in docs/deploy.md.
-# grep reads to the end (no -q), so git show never dies of SIGPIPE under pipefail on a large script.
-contract_ok() { git show "$NEW:$1" | grep 'tilegather-deploy-contract: 1$' >/dev/null; }
-if { has setup && ! contract_ok scripts/setup-wordpress.sh; } \
-    || { grep -q '^import:' .deploy-pending && ! contract_ok scripts/import-content.php; }; then
-  log "ERROR: ${NEW:0:7} has setup or import scripts from before this deploy runner, and steps are pending for them"
-  log "($(tr '\n' ' ' < .deploy-pending)); they are not run automatically. Nothing in production was changed."
-  log "See \"Reverting past the deploy runner\" in docs/deploy.md."
-  exit 1
-fi
 
 # From here on production changes. Any failure (compose, setup, import, page check) prints how to get back to the
 # last successful deploy, then keeps its exit status.
@@ -536,9 +564,12 @@ trap on_exit EXIT
 git merge --ff-only --no-overwrite-ignore --quiet "$NEW"
 if [ "$(git rev-parse HEAD)" != "$NEW" ]; then log "ERROR: checkout is not at ${NEW:0:7} after the update"; exit 1; fi
 
+# Every service with a recreate step that this commit runs (a step left by a failed attempt may name one it dropped).
 RECREATE=()
-if has recreate:caddy; then RECREATE+=(caddy); fi
-if has recreate:wordpress; then RECREATE+=(wordpress); fi
+ACTIVE=$(docker compose config --services)
+while read -r svc; do
+  if [ -n "$svc" ] && grep -qxF -- "$svc" <<< "$ACTIVE"; then RECREATE+=("$svc"); fi
+done < <(sed -n 's/^recreate://p' .deploy-pending)
 # --remove-orphans: a service the new docker-compose.yml no longer defines stops now, so the health checks below
 # test the stack exactly as this commit defines it.
 docker compose up -d --remove-orphans 2>&1 | tail -n 20

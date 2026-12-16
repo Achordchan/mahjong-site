@@ -43,6 +43,7 @@ even if a later commit reverts the files) needs:
 | `scripts/import-content.php` | every import section |
 | `scripts/setup-wordpress.sh` | `setup-wordpress.sh` |
 | `caddy/`, `php/` | recreate the caddy / wordpress container |
+| any single file a running service bind-mounts | recreate that service (Docker keeps the file it mounted) |
 | `wp-content/` (theme, mu-plugins) | graceful PHP-FPM reload so OPcache drops old code before the health check |
 
 After `setup-wordpress.sh` or an import (also a failed one) the site's Redis object cache is flushed
@@ -144,8 +145,10 @@ named-volume mount (database, WordPress files, Caddy certificates) at another vo
 bind of a host directory, or external), or drops, moves or changes the kind of a live bind mount (wpcli's `/scripts` and
 `/content`, theme, mu-plugins, PHP and Caddy configuration), or adds a new mount beneath a live one (say under
 `/content` or `/var/www/html`). Bind sources are compared as the kernel resolves them: a source outside the checkout,
-written that way or reached through a symlink, is refused (the stack mounts nothing of the other applications), and a
-symlink to another file of the checkout counts as a move. It
+written that way or reached through a symlink, is refused (the stack mounts nothing of the other applications), so is
+one that is not under `caddy/`, `content/`, `php/`, `scripts/` or `wp-content/` (the checkout root itself holds `.env`,
+the backups and the deploy state), and a symlink to another file of the checkout counts as a move. File-backed configs
+and secrets must be files inside the checkout, and one volume may not be declared twice with different settings. It
 also stops while a directory the stack mounts from the checkout (`caddy/`, `content/`, `php/`, `scripts/`,
 `wp-content/`) holds a file Git does not track, ignored files included: WP-CLI would import it, or WordPress load it, as
 if it had been reviewed (checked again just before setup and imports). A deploy whose first backup fails leaves no
@@ -273,8 +276,8 @@ without it), as root:
   failed change created go too) and the dump loaded into it, the site's Redis object cache is flushed
   (`redis-cli FLUSHALL` in its own container, which must answer `OK`), then the site is started and `/`, `/shop/`, `/guides/` must load completely with 200. Progress
   is kept in `.restore-in-progress`: while it exists, automatic deploys refuse to run. It says `stopping` until no
-  container started from the checkout is left running and a person has typed `restore` at the prompt (the site is
-  offline by then, so nothing written before can be missed; the prompt gives the time the backup started, in UTC, from its
+  container started from the checkout is left running, db and redis are started again on their own, and a person has
+  typed `restore` at the prompt (the site is offline by then and the database readable, the prompt shows how, so nothing written before can be missed; the prompt gives the time the backup started, in UTC, from its
 file name, since writes made during the dump are not in it; anything else stops there with the site offline and the
   database untouched), then `started`. A run interrupted at `stopping` has not
   touched the database, but the site may have taken orders in between: the next run says so, and `full` then takes

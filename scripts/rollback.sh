@@ -249,6 +249,14 @@ print("\n".join(sorted({(vols.get(v["source"]) or {}).get("name") or v["source"]
     if [ -n "$running" ]; then
       echo "containers started from $APP_DIR are still running after compose down (stop them by hand): $running" >&2; exit 1
     fi
+    # Only the database and the cache come back: no visitor, admin or WP-Cron can write, and the database can be read
+    # before anything is restored.
+    docker compose up -d db redis
+    for i in $(seq 1 30); do
+      if docker compose exec -T db healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1; then break; fi
+      if [ "$i" = 30 ]; then echo "database not ready after 60 s" >&2; exit 1; fi
+      sleep 2
+    done
     if [ "$phase" != started ]; then
       # Orders can arrive until the site is offline, also between a person's check and this point, and a retry
       # from stopping may follow a long outage: now that nothing can write any more, a person confirms the loss.
@@ -266,9 +274,10 @@ print("\n".join(sorted({(vols.get(v["source"]) or {}).get("name") or v["source"]
       else
         when="an unknown time (check from before the failed deploy started)"
       fi
-      echo "The site is offline and the database untouched. Restoring replaces it with the backup $dump, which"
-      echo "started at $when: every order, customer and edit from that time on is lost. Check them now (the"
-      echo "database still holds them)."
+      echo "The site is offline and the database untouched (it is running, so it can be read: from another terminal,"
+      echo "cd $APP_DIR && docker compose exec db sh -c 'MYSQL_PWD=\"\$MARIADB_PASSWORD\" mariadb -u\"\$MARIADB_USER\" \"\$MARIADB_DATABASE\"')."
+      echo "Restoring replaces it with the backup $dump, which started at $when: every order, customer and edit"
+      echo "from that time on is lost. Check them now."
       echo "Type restore to go on; anything else stops here, the site staying offline (bring it back without"
       echo "restoring: $0 code)."
       read -r answer || true
@@ -278,12 +287,6 @@ print("\n".join(sorted({(vols.get(v["source"]) or {}).get("name") or v["source"]
     fi
     echo started > .restore-in-progress.tmp
     mv .restore-in-progress.tmp .restore-in-progress
-    docker compose up -d db redis
-    for i in $(seq 1 30); do
-      if docker compose exec -T db healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1; then break; fi
-      if [ "$i" = 30 ]; then echo "database not ready after 60 s" >&2; exit 1; fi
-      sleep 2
-    done
     # Into an empty database: tables and views created after the dump (say by a plugin the failed change installed)
     # must go too. Views need DROP VIEW, so they go first; then every other table. The dump (mariadb-dump defaults)
     # holds tables, views and triggers but no stored routines or events, so those are left as they are.
