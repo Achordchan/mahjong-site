@@ -1,6 +1,7 @@
 #!/bin/sh
-# First-time WordPress + WooCommerce setup for Tilegather. Idempotent: safe to re-run.
-# Run: docker compose --profile tools run --rm wpcli sh /scripts/setup-wordpress.sh
+# WordPress + WooCommerce setup for Tilegather. Idempotent: safe to re-run.
+# First install (by hand, once): docker compose --profile tools run --rm -e TG_BOOTSTRAP=1 wpcli sh /scripts/setup-wordpress.sh
+# Later runs (deploys):          docker compose --profile tools run --rm wpcli sh /scripts/setup-wordpress.sh
 # Needs env from .env (passed by docker compose): SITE_URL SITE_TITLE SITE_TAGLINE WP_ADMIN_*.
 set -eu
 cd /var/www/html
@@ -13,8 +14,17 @@ opt() { wp option update "$@" >/dev/null 2>&1 || wp option get "$1" >/dev/null 2
 # full rollback (database restored, files kept) leaves WordPress loading exactly the code it loaded before. The
 # clean-up of WordPress's bundled extras and enabling the drop-in run only right after a fresh install; on an
 # existing site whose drop-in is missing, enable it by hand: docker compose --profile tools run --rm wpcli wp redis enable
+# Installing (and the fresh-site clean-up below) needs TG_BOOTSTRAP=1. Without it, WordPress must answer that it is
+# installed: a failed check (say the database briefly unreachable during a deploy) stops here instead of being
+# taken for a new site, so it can never trigger an install or the clean-up on production.
 FRESH=no
-if ! wp core is-installed 2>/dev/null; then
+if wp core is-installed 2>/dev/null; then
+  :
+elif [ "${TG_BOOTSTRAP:-}" != 1 ]; then
+  echo "ERROR: WordPress is not installed or the database is unreachable; nothing was changed." >&2
+  echo "For a first install run this with -e TG_BOOTSTRAP=1." >&2
+  exit 1
+else
   FRESH=yes
   wp core install --url="$SITE_URL" --title="$SITE_TITLE" \
     --admin_user="$WP_ADMIN_USER" --admin_email="$WP_ADMIN_EMAIL" \
