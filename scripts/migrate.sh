@@ -103,6 +103,9 @@ for svc, mounts in new.items():
         if in_checkout(i) and old.get(svc, {}).get(t) != i and os.path.relpath(i[1], app) not in tracked:
             bad.append("%s %s binds ./%s, which is not in the commit (server-local data does not belong in the checkout)"
                        % (svc, t, os.path.relpath(i[1], app)))
+        elif i[0] == "bind" and not in_checkout(i) and old.get(svc, {}).get(t) != i:
+            bad.append("%s %s binds %s outside the checkout, which automatic deploys do not guard; move data to a"
+                       " named volume instead" % (svc, t, i[1]))
 if bad:
     print("; ".join(sorted(set(bad)))); sys.exit(1)
 '

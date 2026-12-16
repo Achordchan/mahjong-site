@@ -157,11 +157,12 @@ content, theme or setup changes normally first, so none is skipped), and no fail
 Next it checks the new `docker-compose.yml`: Compose must accept it, and it may change where data lives but not how
 the stack is wired. Compared with the last deploy across all profiles (the one-off wpcli service included), every bind
 of a checkout path (theme, mu-plugins, PHP and Caddy configuration, wpcli's `/scripts` and `/content`) must stay as it
-is; every named volume or bind (database, WordPress files, Caddy data) must stay a named volume or bind, never an
-anonymous volume or tmpfs; mounts that shared one storage (the WordPress files in wordpress, wpcli and caddy) must
-still share one, by resolved volume name and subpath or real path; nothing new may be mounted beneath another mount;
-and a new bind inside the checkout must be a path the commit tracks (server-local data such as a database directory
-belongs outside `/opt/tilegather`, which deploys never compare).
+is; every named volume or bind (database, WordPress files, Caddy data) must stay a named volume (or the bind it
+already was), never an anonymous volume or tmpfs, nor a new bind outside the checkout, which automatic deploys do not
+guard; mounts that shared one storage (the WordPress files in wordpress, wpcli and caddy) must still share one, by
+resolved volume name and subpath or real path; nothing new may be mounted beneath another mount; and a new bind inside
+the checkout must be a path the commit tracks (server-local data such as a database directory belongs outside
+`/opt/tilegather`, which deploys never compare).
 
 Then, still under the lock, it backs up the database and uploads as `backups/premigrate-<commit>-<time>-<pid>.sql.gz`
 and `…-uploads.tgz`: names no other run can overwrite, both checked with `gzip -t` and the uploads archive with `tar
