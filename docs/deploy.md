@@ -93,10 +93,13 @@ install -d -m 700 -o root -g root /opt/tilegather/backups
 # printed diff: only those lines may differ.
 # The new crontab is built in a file and installed only if saving, filtering (grep exit 0 or 1, never 2 = error)
 # and appending all worked; any failure leaves the current crontab untouched.
+# P matches a job's schedule (five fields or @daily and the like, never a comment), so both commands only match in
+# the command position, not as an argument of some other job.
+P='^[[:space:]]*(@[[:alpha:]]+|[^[:space:]#][^[:space:]]*([[:space:]]+[^[:space:]]+){4})[[:space:]]+'
 B=/root/crontab.bak-$(date +%Y%m%d-%H%M%S); N="$B.new"
 crontab -l > "$B" \
-  && { grep -Ev -e '^[^#]*[[:space:]]cd /opt/tilegather[[:space:]]*&&[[:space:]]*((sh|bash)[[:space:]]+)?(\./)?scripts/backup\.sh([[:space:]]|$)' \
-                -e '^[^#]*[[:space:]]/usr/local/sbin/tilegather-backup([[:space:]]|$)' "$B" > "$N"; [ $? -le 1 ]; } \
+  && { grep -Ev -e "${P}cd /opt/tilegather[[:space:]]*&&[[:space:]]*((sh|bash)[[:space:]]+)?(\./)?scripts/backup\.sh([[:space:]]|$)" \
+                -e "${P}/usr/local/sbin/tilegather-backup([[:space:]]|$)" "$B" > "$N"; [ $? -le 1 ]; } \
   && echo '30 3 * * * /usr/local/sbin/tilegather-backup >> /opt/tilegather/backups/backup.log 2>&1' >> "$N" \
   && crontab "$N" && { echo "crontab installed; changes:"; diff "$B" <(crontab -l) || true; } \
   || echo "crontab NOT changed: look at $B and $N"
