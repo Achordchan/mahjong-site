@@ -72,8 +72,12 @@ done
   umask 077
   mkdir -p backups && chmod 700 backups
   TS=$(date +%Y%m%d-%H%M%S)
+  # Written under a temporary name and renamed only when the whole dump succeeded, so an interrupted dump is never
+  # mistaken for the newest db-predeploy-*.sql.gz.
+  trap 'rm -f "backups/.partial-$TS.sql.gz"' EXIT
   docker compose exec -T db mariadb-dump -u"$DB_USER" -p"$DB_PASSWORD" --single-transaction --quick "$DB_NAME" \
-    | gzip > "backups/db-predeploy-$TS.sql.gz"
+    | gzip > "backups/.partial-$TS.sql.gz"
+  mv "backups/.partial-$TS.sql.gz" "backups/db-predeploy-$TS.sql.gz"
   log "database backup backups/db-predeploy-$TS.sql.gz"
 )
 # Keep only the newest KEEP_BACKUPS pre-deploy dumps so frequent deploys cannot fill the disk
@@ -141,6 +145,7 @@ if [ "$ok" != yes ]; then
   log "(database backup from before this deploy: the newest backups/db-predeploy-*.sql.gz)"
   exit 1
 fi
-echo "$NEW" > .deployed-commit.tmp && mv .deployed-commit.tmp .deployed-commit
+echo "$NEW" > .deployed-commit.tmp
+mv .deployed-commit.tmp .deployed-commit
 rm -f .deploy-pending
 log "deployed $(git log -1 --format='%h %s') (home page 200)"

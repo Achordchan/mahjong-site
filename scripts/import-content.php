@@ -53,13 +53,30 @@ function tg_json($file) {
     return $d;
 }
 $dir = '/content/categories';
+// Parents first: a category whose parent does not exist yet waits for a later pass, so file order does not matter.
+$cats = [];
 foreach ($tg_do('categories') ? glob("$dir/*.json") : [] as $file) {
     $d = json_decode(file_get_contents($file), true);
     if (!is_array($d) || empty($d['slug']) || !is_string($d['name'] ?? null) || trim($d['name']) === '') { tg_warn("skip $file: invalid JSON, no slug or no name"); continue; }
+    $cats[] = $d;
+}
+$ordered = [];
+while ($cats) {
+    $known = array_column($ordered, 'slug');
+    $ready = array_filter($cats, function ($d) use ($known) {
+        return empty($d['parent']) || in_array($d['parent'], $known, true) || get_term_by('slug', $d['parent'], 'product_cat');
+    });
+    if (!$ready) {
+        foreach ($cats as $d) tg_warn("category {$d['slug']}: parent {$d['parent']} not found");
+        break;
+    }
+    foreach ($ready as $k => $d) { $ordered[] = $d; unset($cats[$k]); }
+}
+foreach ($ordered as $d) {
     $parent = 0;
     if (!empty($d['parent'])) {
         $p = get_term_by('slug', $d['parent'], 'product_cat');
-        if (!$p) { tg_warn("category {$d['slug']}: parent {$d['parent']} not found"); continue; }
+        if (!$p) { tg_warn("category {$d['slug']}: parent {$d['parent']} was not created"); continue; }
         $parent = $p->term_id;
     }
     $term = get_term_by('slug', $d['slug'], 'product_cat');
@@ -202,6 +219,14 @@ if ($tg_do('products')) {
 }
 if ($products) {
     foreach ($products as $d) {
+        // Every image the product uses must resolve before anything is saved; otherwise its current images stay.
+        $refs = array_merge([$d['image']], $d['gallery'], array_column($d['variations'] ?? [], 'image'));
+        $html_src = file_get_contents('/content/products/' . $d['description_file']);
+        preg_match_all('#<img src="img/([^"]+)"#', $html_src, $m1);
+        preg_match_all('#<video src="img/([^"]+)" poster="img/([^"]+)"#', $html_src, $m2);
+        $refs = array_unique(array_filter(array_merge($refs, $m1[1], $m2[1], $m2[2]), 'is_string'));
+        $unresolved = array_values(array_filter($refs, function ($f) { return !tg_attachment_by_file($f); }));
+        if ($unresolved) { tg_warn("product {$d['sku']} not updated, images not found: " . implode(', ', $unresolved)); continue; }
         $id = wc_get_product_id_by_sku($d['sku']);
         $variable = !empty($d['variations']);
         $product = $id ? wc_get_product($id) : ($variable ? new WC_Product_Variable() : new WC_Product_Simple());
