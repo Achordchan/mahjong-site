@@ -107,6 +107,12 @@ gunzip -c <dump> | docker compose exec -T db sh -c 'mariadb -u"$MARIADB_USER" -p
 docker compose --profile tools run --rm -T wpcli wp cache flush
 ```
 
+The rollback is done only when both commands succeed (the second prints `Success: The cache was flushed.`).
+
+If the kept dump from before a failed change goes missing or is damaged, the next deploy stops and says so rather
+than treating a newer dump (which already holds part of the change) as the recovery point. Check the file; to
+accept the newest `backups/db-predeploy-*.sql.gz` instead, remove `/opt/tilegather/.rollback-dump` and deploy again.
+
 If a failed deploy left the database container down (for example a bad database setting in `docker-compose.yml`),
 push the fix as usual. When the database is down, the kept dump from before the failed change is intact and this
 is a retry, the deploy updates the checkout and containers first, waits for the database, and takes a fresh backup

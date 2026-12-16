@@ -90,6 +90,7 @@ take_dump() (
   mv "backups/.partial-$1.sql.gz" "backups/db-predeploy-$1.sql.gz" || exit 1
   log "database backup backups/db-predeploy-$1.sql.gz"
 )
+dump_ok() { [ -s "$1" ] && gzip -t "$1" 2>/dev/null; }
 db_up() { docker compose exec -T db healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1; }
 DB_RECOVERY=no
 if ! take_dump "$TS"; then
@@ -97,7 +98,7 @@ if ! take_dump "$TS"; then
   # a failed deploy, and the dump from before that change is kept and intact. The database may be down because of
   # the very change this run fixes (say a bad database setting in docker-compose.yml), so the checkout and the
   # containers are updated first; a fresh backup is then required before setup or imports touch the database.
-  if ! db_up && [ -s .rollback-dump ] && [ -s "$(cat .rollback-dump)" ] && gzip -t "$(cat .rollback-dump)" 2>/dev/null; then
+  if ! db_up && [ -s .rollback-dump ] && dump_ok "$(cat .rollback-dump)"; then
     log "WARNING: database is down; updating containers first. $(cat .rollback-dump) holds the database from before the failed change."
     DB_RECOVERY=yes
   else
@@ -108,9 +109,15 @@ fi
 # dump a database that already holds part of the change, so they must not replace it. It is kept out of rotation
 # until a deploy succeeds. .rollback-dump is removed only by a successful deploy, so its presence alone means an
 # earlier attempt failed (even one whose plan had no steps, such as a docker-compose.yml-only change).
-if [ ! -s .rollback-dump ] || [ ! -f "$(cat .rollback-dump)" ]; then
+if [ ! -s .rollback-dump ]; then
   echo "backups/db-predeploy-$TS.sql.gz" > .rollback-dump.tmp
   mv .rollback-dump.tmp .rollback-dump
+elif ! dump_ok "$(cat .rollback-dump)"; then
+  # The only recovery point from before the failed change is gone or damaged; a fresh dump would already hold part
+  # of that change, so it must not silently take its place. A person decides.
+  log "ERROR: the backup from before the failed change ($(cat .rollback-dump)) is missing or damaged; nothing was changed."
+  log "Check it on the server. To accept the newest backups/db-predeploy-*.sql.gz (taken after part of the change) as the recovery point instead: rm $APP_DIR/.rollback-dump"
+  exit 1
 fi
 ROLLBACK_DUMP=$(cat .rollback-dump)
 # Keep only the newest KEEP_BACKUPS pre-deploy dumps (plus the rollback dump) so frequent deploys cannot fill the
