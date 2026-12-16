@@ -27,7 +27,7 @@ sites behind the host nginx. Rules: add only, never modify existing sites or con
 
 Every push to `main` (a merged pull request) runs `.github/workflows/deploy.yml`. It SSHes to the server with a
 deploy-only key, and the server runs `/usr/local/sbin/tilegather-deploy` (an installed copy of `scripts/deploy.sh`):
-database backup to `backups/db-predeploy-*.sql.gz`, `git merge --ff-only` to origin/main, `docker compose up -d`,
+database backup to `backups/db-predeploy-*.sql.gz` (only the newest 10 are kept), `git merge --ff-only` to origin/main, `docker compose up -d`,
 `setup-wordpress.sh`, `import-content.php`, then a home-page check. The workflow then checks `/`, `/shop/` and
 `/guides/` over HTTPS. It can also be run by hand: Actions > Deploy > Run workflow.
 

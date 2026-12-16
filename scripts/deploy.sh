@@ -34,6 +34,10 @@ TS=$(date +%Y%m%d-%H%M%S)
 docker compose exec -T db mariadb-dump -u"$DB_USER" -p"$DB_PASSWORD" --single-transaction --quick "$DB_NAME" \
   | gzip > "backups/db-predeploy-$TS.sql.gz"
 log "database backup backups/db-predeploy-$TS.sql.gz"
+# Keep only the newest KEEP pre-deploy dumps so frequent deploys cannot fill the disk
+# (the nightly scripts/backup.sh keeps its own copies for 14 days).
+KEEP=10
+ls -1t backups/db-predeploy-*.sql.gz 2>/dev/null | tail -n +$((KEEP + 1)) | xargs -r rm -f
 
 git merge --ff-only --quiet FETCH_HEAD
 docker compose up -d 2>&1 | tail -n 20
