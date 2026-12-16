@@ -7,9 +7,12 @@ cd /var/www/html
 # Option update that does not abort when the value is unchanged.
 opt() { wp option update "$@" >/dev/null 2>&1 || wp option get "$1" >/dev/null 2>&1 || echo "WARN: could not set $1"; }
 
-# Files: on an existing site this script only adds (a missing plugin, the Redis object-cache drop-in) and never
-# deletes, so a full rollback (database restored, files kept) never meets a database that needs files this script
-# removed. The clean-up of WordPress's bundled extras runs only right after a fresh install.
+# Files: on an existing site the only file change this script can make is installing a plugin that is missing (its
+# directory; WordPress loads only plugins the database lists as active). It never deletes files and never adds the
+# Redis object-cache drop-in (wp-content/object-cache.php, which WordPress loads whatever the database says), so a
+# full rollback (database restored, files kept) leaves WordPress loading exactly the code it loaded before. The
+# clean-up of WordPress's bundled extras and enabling the drop-in run only right after a fresh install; on an
+# existing site whose drop-in is missing, enable it by hand: docker compose --profile tools run --rm wpcli wp redis enable
 FRESH=no
 if ! wp core is-installed 2>/dev/null; then
   FRESH=yes
@@ -32,8 +35,8 @@ wp theme activate tilegather
 if [ "$FRESH" = yes ]; then
   wp plugin delete akismet hello 2>/dev/null || true
   for t in $(wp theme list --field=name --status=inactive); do wp theme delete "$t" || true; done
+  wp redis enable 2>/dev/null || true
 fi
-wp redis enable 2>/dev/null || true
 
 # --- Core settings ---
 opt blogdescription "$SITE_TAGLINE"

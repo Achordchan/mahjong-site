@@ -4,7 +4,8 @@
 # that does not contain it. Run as root:
 #   tilegather-rollback code   # code and containers back to the last successful deploy
 #   tilegather-rollback full   # code, containers, database and cache as before the failed change (WordPress files
-#                              # are kept: on an existing site deploys only add files there, see setup-wordpress.sh)
+#                              # are kept: on an existing site a deploy can only add a plugin directory, which an
+#                              # inactive plugin never loads; see setup-wordpress.sh)
 # Both hold the deploy lock for the whole run (refusing to start while a deploy runs) and stop at the first failure.
 # Afterwards revert the failed commit on main so the next deploy does not bring it back.
 #
