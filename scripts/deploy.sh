@@ -127,6 +127,16 @@ fi
 if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
   log "ERROR: tracked files changed on the server; refusing to deploy over them"; git status --short --untracked-files=no; exit 1
 fi
+# The stack bind-mounts these directories from the checkout, and WP-CLI imports whatever content/ holds: a file Git
+# does not track there (untracked or ignored, say a copied-in JSON file) would be imported or loaded as if it had been
+# reviewed and merged. Only files of the deployed commit may be there; checked again just before setup and imports.
+MOUNTED_PATHS=(caddy content php scripts wp-content)
+untracked_mounted() { git status --porcelain --ignored --untracked-files=all -- "${MOUNTED_PATHS[@]}"; }
+if ! EXTRA=$(untracked_mounted); then log "ERROR: git status failed; nothing was changed."; exit 1; fi
+if [ -n "$EXTRA" ]; then
+  log "ERROR: files Git does not track are in directories the stack mounts; move them out of $APP_DIR; nothing was changed:"
+  printf '%s\n' "$EXTRA" >&2; exit 1
+fi
 
 OLD=$(git rev-parse HEAD)
 # First run: the checkout is the last deployed state (it was updated only by hand until now).
@@ -245,9 +255,12 @@ def mounts(d):
                           "--profile", "tools", "--profile", "*", "config", "--format", "json"],
                          stdout=subprocess.PIPE, check=True).stdout
     cfg = json.loads(out)
-    root = os.path.abspath(d)
+    # Bind sources are compared as the kernel resolves them (symlinks followed): a path inside the checkout that is,
+    # or passes through, a symlink to somewhere else is refused, and a retained mount must resolve to the same file
+    # or directory of its checkout.
+    root, lexical_root = os.path.realpath(d), os.path.abspath(d)
     top = cfg.get("volumes") or {}
-    binds, vols, every = {}, {}, set()
+    binds, vols, every, escapes = {}, {}, set(), []
     defs = {(v.get("name") or k): {x: y for x, y in v.items() if x != "name"} for k, v in top.items()}
     for name, svc in (cfg.get("services") or {}).items():
         for t in svc.get("tmpfs") or []:
@@ -262,19 +275,24 @@ def mounts(d):
             key = (name, v.get("target") or "")
             every.add((name, (v.get("target") or "").rstrip("/") or "/"))
             if v.get("type") == "bind":
-                src = os.path.abspath(v.get("source") or "")
+                given = os.path.abspath(v.get("source") or "")
+                src = os.path.realpath(given)
                 if src == root or src.startswith(root + os.sep):
                     binds[key] = src
+                elif given == lexical_root or given.startswith(lexical_root + os.sep):
+                    escapes.append(f"{name}: {os.path.relpath(given, lexical_root)} resolves to {src}, outside the checkout;")
             elif v.get("type") == "volume" and v.get("source"):
                 sub = os.path.normpath("/" + ((v.get("volume") or {}).get("subpath") or "")).lstrip("/")
                 vols[key] = ((top.get(v["source"]) or {}).get("name") or v["source"]) + (":" + sub if sub else "")
-    return root, binds, vols, every, defs
+    return root, binds, vols, every, defs, escapes
 
 def kind(p):
     return "file" if os.path.isfile(p) else "directory" if os.path.isdir(p) else None
 
-_, live_binds, live_vols, live_every, live_defs = mounts(sys.argv[1])
-root, new_binds, new_vols, new_every, new_defs = mounts(sys.argv[2])
+live_root, live_binds, live_vols, live_every, live_defs, _ = mounts(sys.argv[1])
+root, new_binds, new_vols, new_every, new_defs, escapes = mounts(sys.argv[2])
+for line in escapes:
+    print(line)
 # Docker cannot change the driver or options of an existing volume: a live volume keeps its definition.
 for vol in sorted(set(live_defs) & set(new_defs)):
     if live_defs[vol] != new_defs[vol]:
@@ -287,7 +305,6 @@ for (name, target), src in sorted(new_binds.items()):
         print(f"{name}: {rel} is missing;")
     elif old not in (None, k):
         print(f"{name}: {rel} is a {k} but the live mount at {target} is a {old};")
-live_root = os.path.abspath(sys.argv[1])
 for (name, target), src in sorted(live_binds.items()):
     was = os.path.relpath(src, live_root)
     if (name, target) not in new_binds:
@@ -379,12 +396,6 @@ if [ -n "$STACK_VOLUMES" ]; then
   done <<< "$STACK_VOLUMES"
 fi
 
-# Recorded before any other attempt state, so the leftovers check above can always tell whose state it is.
-if [ ! -s .deploy-attempt ]; then
-  echo "$(date +%Y%m%d%H%M%S)-$$-$RANDOM" > .deploy-attempt.tmp && mv .deploy-attempt.tmp .deploy-attempt
-fi
-ATTEMPT=$(cat .deploy-attempt)
-
 # Backups hold customer data: readable by root only.
 # Every dump gets its own name (time + this process's PID), and is published with ln, which never replaces an existing
 # file: a retry in the same second can neither overwrite the protected rollback dump nor any other.
@@ -429,6 +440,13 @@ if ! take_dump "$DUMP"; then
     log "ERROR: database backup failed; nothing was changed."; exit 1
   fi
 fi
+# The attempt id is recorded only once the backup worked (or the kept dump stands in for it), so a run that fails
+# its first backup leaves no attempt state behind; it is still written before any other attempt state
+# (.rollback-dump, .deploy-pending), so the leftovers check above can always tell whose state it is.
+if [ ! -s .deploy-attempt ]; then
+  echo "$(date +%Y%m%d%H%M%S)-$$-$RANDOM" > .deploy-attempt.tmp && mv .deploy-attempt.tmp .deploy-attempt
+fi
+ATTEMPT=$(cat .deploy-attempt)
 # The rollback dump is the one taken before the first attempt of the current change: retries of a failed deploy
 # dump a database that already holds part of the change, so they must not replace it. It is kept out of rotation
 # until a deploy succeeds. .rollback-dump is removed only by a successful deploy, so its presence alone means an
@@ -505,6 +523,13 @@ if [ "$DB_RECOVERY" = yes ]; then
   if ! take_dump "$(dump_name r)"; then log "ERROR: database still unavailable after applying Compose"; exit 1; fi
 fi
 DB_CHANGED=no rc=0
+if has setup || grep -q '^import:' .deploy-pending; then
+  if ! EXTRA=$(untracked_mounted); then log "ERROR: git status failed"; exit 1; fi
+  if [ -n "$EXTRA" ]; then
+    log "ERROR: files Git does not track appeared in directories the stack mounts; nothing was imported:"
+    printf '%s\n' "$EXTRA" >&2; exit 1
+  fi
+fi
 if has setup; then
   log "running setup-wordpress.sh"
   DB_CHANGED=yes

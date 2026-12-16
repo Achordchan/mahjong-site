@@ -142,7 +142,12 @@ that Compose rejects with that commit's files and the server's `.env`, changes t
 named-volume mount (database, WordPress files, Caddy certificates) at another volume or changes the definition
 (driver, options) of a live volume, or drops, moves or changes the kind of a live bind mount (wpcli's `/scripts` and
 `/content`, theme, mu-plugins, PHP and Caddy configuration), or adds a new mount beneath a live one (say under
-`/content` or `/var/www/html`). Because other applications run on this server, it also stops if the Compose project
+`/content` or `/var/www/html`). Bind sources are compared as the kernel resolves them: a source that is, or passes
+through, a symlink out of the checkout is refused, and a symlink to another file of the checkout counts as a move. It
+also stops while a directory the stack mounts from the checkout (`caddy/`, `content/`, `php/`, `scripts/`,
+`wp-content/`) holds a file Git does not track, ignored files included: WP-CLI would import it, or WordPress load it, as
+if it had been reviewed (checked again just before setup and imports). A deploy whose first backup fails leaves no
+attempt state behind. Because other applications run on this server, it also stops if the Compose project
 has a container that is not this checkout's (by Compose's working-directory label), if a named volume the commit uses
 exists for another project or is used by another application's container, or if a volume the live stack mounts is
 missing (Compose would start it empty). Rollbacks make the same container and volume checks against the last deploy's
@@ -265,8 +270,13 @@ without it), as root:
   and redis are started again, so no visitor, admin or WP-Cron can write), once MariaDB reports ready the database is emptied (so tables the
   failed change created go too) and the dump loaded into it, the site's Redis object cache is flushed
   (`redis-cli FLUSHALL` in its own container, which must answer `OK`), then the site is started and `/`, `/shop/`, `/guides/` must load completely with 200. Progress
-  is kept in `.restore-in-progress`: while it exists, automatic deploys refuse to run, and a retry after the
-  database was restored only restarts and checks the site (it never replays the dump over orders taken since). When
+  is kept in `.restore-in-progress`: while it exists, automatic deploys refuse to run. It says `stopping` until no
+  container started from the checkout is left running, then `started`. A run interrupted at `stopping` has not
+  touched the database, but the site may have taken orders in between: the next run says so, and `full` then takes
+  the site offline again and restores the dump over those orders too (check first, as for the first run), while
+  `code` keeps the database and clears the marker once the site is back. A retry after `started` never goes back to
+  `stopping` (the database may be half restored, so `code` stays refused), and a retry after the database was
+  restored only restarts and checks the site (it never replays the dump over orders taken since). When
   everything passed, the failed attempt's state files and `.restore-in-progress` are removed and the next deploy
   starts clean.
 
@@ -274,8 +284,8 @@ Both hold the deploy lock for the whole run (they refuse to start while a deploy
 deploy or backup can start until they finish; a deploy that was already waiting for the lock stops without changing
 anything once a rollback has run, so it cannot re-apply the commit just rolled back) and stop at the first failure with `ROLLBACK INCOMPLETE`, keeping their state: fix the cause and run
 the same command again. They refuse when there is no failed attempt, including when the last deploy succeeded and
-only its clean-up was interrupted, and `code` refuses while a `full` rollback is unfinished. If
-`.restore-in-progress` holds anything but `started` or `restored`, both refuse: check the database and site by hand. Afterwards revert the
+only its clean-up was interrupted, and `code` refuses while a `full` rollback is unfinished (past `stopping`). If
+`.restore-in-progress` holds anything but `stopping`, `started` or `restored`, both refuse: check the database and site by hand. Afterwards revert the
 failed commit on `main` so the next deploy does not bring it back.
 
 If the kept dump from before a failed change goes missing or is damaged (or `.rollback-dump` itself is emptied), the next deploy stops and says so rather

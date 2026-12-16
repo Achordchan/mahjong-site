@@ -14,9 +14,14 @@
 # full: also restores the dump taken before the failed change. It undoes orders and edits made since that dump, so
 #   check first. Progress is kept in .restore-in-progress, and scripts/deploy.sh refuses to run while that file
 #   exists, so a half-finished restore is never deployed over:
-#     started  -> site offline (every container of the stack removed using the known-good docker-compose.yml, then
-#                 only db and redis started: no visitor, admin or WP-Cron writes), database restored,
-#                 Redis cache flushed; a retry repeats this from the start (the database was not serving traffic)
+#     stopping -> taking the site offline; the database is untouched, but the site may still have served visitors
+#                 (and taken orders) since. A retry is a new decision, like the first run: it says so, then takes the
+#                 site offline again and checks that nothing of the stack still runs before going on. code also
+#                 works from here (nothing was restored), and clears the marker once the site is back.
+#     started  -> site offline (every container of the stack removed using the known-good docker-compose.yml and
+#                 none of this directory left running, then only db and redis started: no visitor, admin or WP-Cron
+#                 writes), database restored, Redis cache flushed; a retry repeats this from the start (the
+#                 database was not serving traffic)
 #     restored -> database and cache are done; a retry only starts the containers and checks the pages, so orders
 #                 taken after the site came back are never overwritten by replaying the dump
 #   Only when /, /shop/ and /guides/ return 200 are the failed attempt's state files and .restore-in-progress removed.
@@ -114,11 +119,14 @@ main() {
   attempt=$(cat .deploy-attempt 2>/dev/null || true)
   if [ -e .restore-in-progress ]; then
     phase=$(cat .restore-in-progress)
-    if [ "$phase" != started ] && [ "$phase" != restored ]; then
+    if [ "$phase" != stopping ] && [ "$phase" != started ] && [ "$phase" != restored ]; then
       # Unknown state: replaying the dump could overwrite orders taken after an earlier restore. A person decides.
-      echo ".restore-in-progress holds '$phase', not started or restored; check the database and site by hand" >&2; exit 3
+      echo ".restore-in-progress holds '$phase', not stopping, started or restored; check the database and site by hand" >&2; exit 3
     fi
-    if [ "$mode" = code ]; then
+    if [ "$phase" = stopping ]; then
+      echo "an earlier full rollback stopped while taking the site offline: the database was not touched, but the site"
+      echo "may have taken orders since. full restores the dump over them too (check first); code keeps the database."
+    elif [ "$mode" = code ]; then
       echo "a full rollback is unfinished (phase: $phase); finish it with: $0 full" >&2; exit 3
     fi
   fi
@@ -208,6 +216,8 @@ print("\n".join(sorted({(vols.get(v["source"]) or {}).get("name") or v["source"]
     # Redis flush: clear the object cache so the storefront shows what the database holds.
     flush_redis
     check_site
+    # Only a full rollback interrupted before touching the database can leave a marker here (stopping).
+    rm -f .restore-in-progress
     echo "code rolled back to ${base:0:7} (/, /shop/, /guides/ return 200); pending steps kept for the next deploy"
     return 0
   fi
@@ -217,8 +227,13 @@ print("\n".join(sorted({(vols.get(v["source"]) or {}).get("name") or v["source"]
     if ! { [ -f "$dump" ] && [ -s "$dump" ] && gzip -t "$dump"; }; then
       echo "rollback dump '$dump' is missing or damaged" >&2; exit 1
     fi
-    echo started > .restore-in-progress.tmp
-    mv .restore-in-progress.tmp .restore-in-progress
+    # stopping until the site is proven offline: an interruption before that leaves a site that may still take
+    # orders, which a retry must not treat as safe to overwrite without saying so (see the header). A retry of a
+    # started restore keeps started: the database may already be half restored, so code must stay refused.
+    if [ "$phase" != started ]; then
+      echo stopping > .restore-in-progress.tmp
+      mv .restore-in-progress.tmp .restore-in-progress
+    fi
     echo "taking the site offline"
     # With the known-good docker-compose.yml (checkout reset first), whatever the failed commit's file named or
     # renamed: down --remove-orphans removes every container of the stack (volumes stay), including services only
@@ -233,6 +248,8 @@ print("\n".join(sorted({(vols.get(v["source"]) or {}).get("name") or v["source"]
     if [ -n "$running" ]; then
       echo "containers started from $APP_DIR are still running after compose down (stop them by hand): $running" >&2; exit 1
     fi
+    echo started > .restore-in-progress.tmp
+    mv .restore-in-progress.tmp .restore-in-progress
     docker compose up -d db redis
     for i in $(seq 1 30); do
       if docker compose exec -T db healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1; then break; fi
