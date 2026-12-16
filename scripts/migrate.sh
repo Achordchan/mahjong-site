@@ -219,7 +219,7 @@ this_site() { [ -n "$2" ] && [ "$(realpath -m "$2")" = "$(realpath "$APP_DIR")" 
 #   up --remove-orphans, then never touches another application);
 # - every volume it or the last deploy names that exists is used by no container outside this checkout, whatever its
 #   labels;
-# - a volume of the last deploy belongs to the old or new project; any other volume is a destination of this
+# - a volume of the last deploy exists and belongs to the old or new project; any other volume is a destination of this
 #   migration, which this script creates itself with the label tilegather.migration=<backup id>: before that, such a
 #   volume may exist only with this migration's label (a retry), and after the shell it must exist with it.
 owned_check() {
@@ -243,7 +243,9 @@ owned_check() {
   while read -r vol; do
     [ -n "$vol" ] || continue
     if ! grep -Fxq -- "$vol" <<< "$names"; then
-      grep -Fxq -- "$vol" <<< "$OLD_VOLUMES" || [ "$2" = before ] || { echo "volume $vol was not created"; return 1; }
+      ! grep -Fxq -- "$vol" <<< "$OLD_VOLUMES" \
+        || { echo "volume $vol of the last deploy is missing (the copy's source and the fallback); check by hand"; return 1; }
+      [ "$2" = before ] || { echo "volume $vol was not created"; return 1; }
       continue
     fi
     users=$(docker ps -a --filter "volume=$vol" --format '{{.ID}} {{.Label "com.docker.compose.project.working_dir"}}') \
@@ -391,11 +393,13 @@ fi
 if [ "$PHASE" != public ]; then
   # The new volumes (any the last deploy did not use) are created here, empty and labeled with this migration, so
   # the copy can only go to storage this migration made; a retry finds them by that label.
-  CREATED=""
+  CREATED=""; REUSED=()
   while read -r key vol; do
     [ -n "$vol" ] && ! grep -Fxq -- "$vol" <<< "$OLD_VOLUMES" || continue
     names=$(docker volume ls -q) || stop "cannot list Docker volumes; check docker volume ls and run $0 $M again"
-    if ! grep -Fxq -- "$vol" <<< "$names"; then
+    if grep -Fxq -- "$vol" <<< "$names"; then
+      REUSED+=("$key $vol")
+    else
       docker volume create --label "tilegather.migration=$ID" --label "com.docker.compose.project=$NEW_PROJECT" \
         --label "com.docker.compose.volume=$key" "$vol" >/dev/null \
         || stop "could not create volume $vol; check docker volume ls and run $0 $M again"
@@ -412,6 +416,19 @@ if [ "$PHASE" != public ]; then
   docker compose --project-directory "$APP_DIR" -f "$OLD_YML" --profile '*' stop \
     && docker compose --project-directory "$APP_DIR" -f "$CHECK" --profile '*' stop \
     || stop "could not stop the stack; check docker compose ps and run $0 $M again"
+  # A retry before the cutover starts the copy over: a volume of this migration left by an earlier run may hold a
+  # partial copy or what the private trial wrote, so it is removed, with the stopped containers that mount it (all of
+  # this site, see owned_check; up recreates them), and created empty again. No customer has written to it yet.
+  for entry in "${REUSED[@]}"; do
+    key=${entry%% *}; vol=${entry#* }
+    ids=$(docker ps -a -q --filter "volume=$vol") || stop "cannot list the containers using volume $vol; run $0 $M again"
+    [ -z "$ids" ] || docker rm $ids >/dev/null || stop "could not remove the stopped containers using volume $vol; run $0 $M again"
+    docker volume rm "$vol" >/dev/null \
+      && docker volume create --label "tilegather.migration=$ID" --label "com.docker.compose.project=$NEW_PROJECT" \
+        --label "com.docker.compose.volume=$key" "$vol" >/dev/null \
+      && [ "$(docker volume inspect -f '{{index .Labels "tilegather.migration"}}' "$vol")" = "$ID" ] \
+      || stop "could not recreate volume $vol empty; check docker volume ls and run $0 $M again"
+  done
   [ "$HEAD" = "$M" ] || git merge --ff-only --no-overwrite-ignore --quiet "$M"
   echo "Checkout at ${M:0:7}; the deploy lock is held and the stack is stopped (the site is down). Migrate now in"
   CREATED=${CREATED# }
@@ -529,6 +546,11 @@ fi
 # From here the site is public and the new database is live: a stop after this point means fixing forward, and a
 # fallback must reconcile what the new database accepted (docs/deploy.md).
 unset BIND_PORT
+# The configuration about to go public must still be the one checked and tried (the confirmation can take a while).
+render "$APP_DIR/docker-compose.yml" > "$AFTER" \
+  && [ "$({ render "$OLD_YML" && cat "$AFTER"; } | sha256sum | cut -d' ' -f1)" = "$DIGEST" ] \
+  || stop "the configuration no longer renders as when this migration started (.env changed?): not opened, not recorded. Restore it and run $0 $M again"
+miss=$(owned_check "$APP_DIR/docker-compose.yml" after) || stop "${miss:-ownership check failed}: not opened, not recorded"
 printf '%s\n%s\n%s\npublic\n' "$M" "$ID" "$DIGEST" > .migrate-in-progress.tmp && mv .migrate-in-progress.tmp .migrate-in-progress \
   || stop "could not record the cutover in .migrate-in-progress: not opened, not recorded; the site is down"
 docker compose up -d --remove-orphans || stop "could not open the new configuration on port $PORT: not recorded. It may be live; fix forward"
