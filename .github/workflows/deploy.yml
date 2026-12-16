@@ -34,7 +34,8 @@ jobs:
     if: github.repository == 'Achordchan/mahjong-site' && github.ref == 'refs/heads/main'
     environment: production
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Server side at most: 10 min lock wait + backup, Compose and imports + 5 min health checks.
+    timeout-minutes: 40
     steps:
       - name: Check secrets
         env:

@@ -91,12 +91,15 @@ install -d -m 700 -o root -g root /opt/tilegather/backups
 # only Tilegather's own two exact commands: the old `cd /opt/tilegather && sh scripts/backup.sh` (also with bash or
 # ./) and a line that runs /usr/local/sbin/tilegather-backup, so re-running this leaves exactly one. Check the
 # printed diff: only those lines may differ.
-B=/root/crontab.bak-$(date +%Y%m%d-%H%M%S)
+# The new crontab is built in a file and installed only if saving, filtering (grep exit 0 or 1, never 2 = error)
+# and appending all worked; any failure leaves the current crontab untouched.
+B=/root/crontab.bak-$(date +%Y%m%d-%H%M%S); N="$B.new"
 crontab -l > "$B" \
   && { grep -Ev -e '^[^#]*[[:space:]]cd /opt/tilegather[[:space:]]*&&[[:space:]]*((sh|bash)[[:space:]]+)?(\./)?scripts/backup\.sh([[:space:]]|$)' \
-                -e '^[^#]*[[:space:]]/usr/local/sbin/tilegather-backup([[:space:]]|$)' "$B"
-       echo '30 3 * * * /usr/local/sbin/tilegather-backup >> /opt/tilegather/backups/backup.log 2>&1'; } | crontab - \
-  && diff "$B" <(crontab -l)
+                -e '^[^#]*[[:space:]]/usr/local/sbin/tilegather-backup([[:space:]]|$)' "$B" > "$N"; [ $? -le 1 ]; } \
+  && echo '30 3 * * * /usr/local/sbin/tilegather-backup >> /opt/tilegather/backups/backup.log 2>&1' >> "$N" \
+  && crontab "$N" && { echo "crontab installed; changes:"; diff "$B" <(crontab -l) || true; } \
+  || echo "crontab NOT changed: look at $B and $N"
 ```
 
 Then in GitHub: Settings > Environments > New environment `production`, set "Deployment branches and tags" to

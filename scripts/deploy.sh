@@ -45,7 +45,7 @@ exec 9>"$APP_DIR/.deploy.lock"
 # rollback changes .rollback-generation before it changes anything; if that happened while this deploy waited, the
 # operator has just taken the site back from the commit this run would deploy, so it stops (a person decides).
 GEN_BEFORE=$(cat .rollback-generation 2>/dev/null || true)
-if ! flock -w 900 9; then echo "another deploy, rollback or backup still holds the lock after 15 min"; exit 75; fi
+if ! flock -w 600 9; then echo "another deploy, rollback or backup still holds the lock after 10 min"; exit 75; fi
 if [ "$(cat .rollback-generation 2>/dev/null || true)" != "$GEN_BEFORE" ]; then
   echo "ERROR: a rollback ran while this deploy was waiting; nothing was changed. Revert the failed commit on main"
   echo "(that push deploys), or re-run this workflow once the cause is fixed."
@@ -256,13 +256,17 @@ if [ "$rc" != 0 ]; then exit "$rc"; fi
 # then over the public HTTPS address (Cloudflare -> host nginx -> this stack, following redirects, exactly as the
 # workflow checks it afterwards). Only then is the deploy recorded as successful; until then the previous commit
 # and the kept dump stay the rollback point.
+# All six checks share one 5-minute deadline (retrying every 5 s, at most 20 s a try), so together with the
+# lock wait and the deploy work the run ends well inside the workflow's timeout and Actions sees the result.
+CHECK_DEADLINE=$((SECONDS + 300))
 check_url() {
-  local label=$1 i=0 code=000; shift
-  while [ $i -lt 12 ]; do
-    if code=$(curl -s --connect-timeout 5 --max-time 30 -o /dev/null -w '%{http_code}' "$@") && [ "$code" = 200 ]; then return 0; fi
-    i=$((i + 1)); sleep 5
+  local label=$1 code=000; shift
+  while :; do
+    if code=$(curl -s --connect-timeout 5 --max-time 20 -o /dev/null -w '%{http_code}' "$@") && [ "$code" = 200 ]; then return 0; fi
+    if [ $((SECONDS + 25)) -ge "$CHECK_DEADLINE" ]; then break; fi
+    sleep 5
   done
-  log "$label: last status $code"
+  log "$label: last status $code (health-check time used up)"
   return 1
 }
 PUBLIC=${SITE_URL%/}  # checked non-empty at the start
