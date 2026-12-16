@@ -26,6 +26,12 @@ WANT=${1:-}
 if ! [[ $WANT =~ ^[0-9a-f]{7,40}$ ]]; then echo "usage: $0 <commit>" >&2; exit 64; fi
 stop() { echo "STOP: $*" >&2; exit 1; }
 TMPFILES=()
+# backup_ok <id>: both files of the pair are nonempty and readable to the end (a truncated gzip fails gzip -t, and
+# the uploads archive must list).
+backup_ok() {
+  [ -s "backups/$1.sql.gz" ] && gzip -t "backups/$1.sql.gz" 2>/dev/null \
+    && [ -s "backups/$1-uploads.tgz" ] && tar -tzf "backups/$1-uploads.tgz" >/dev/null 2>&1
+}
 trap 'rm -f "${TMPFILES[@]}"' EXIT
 
 cd "$APP_DIR"
@@ -57,6 +63,7 @@ if [ -e .migrate-in-progress ]; then
   fi
   [[ $ID =~ ^premigrate-[0-9a-f]{7}-[0-9]{8}-[0-9]{6}-[0-9]+$ ]] && [ -f "backups/$ID.sql.gz" ] && [ -f "backups/$ID-uploads.tgz" ] \
     || stop "the backup recorded in .migrate-in-progress ($ID) is missing; check by hand before going on"
+  backup_ok "$ID" || stop "the backup recorded in .migrate-in-progress ($ID) is empty or damaged; check by hand before going on"
   [ "$HEAD" = "$BASE" ] || [ "$HEAD" = "$M" ] || stop "the checkout is at ${HEAD:0:7}, neither ${BASE:0:7} nor ${M:0:7}"
   RESUME=1
   echo "resuming the migration to ${M:0:7}; backup from the first run: backups/$ID.sql.gz and backups/$ID-uploads.tgz"
@@ -81,6 +88,9 @@ if [ -z "$RESUME" ]; then
     | gzip > "backups/.partial-$ID.sql.gz" || stop "the database backup failed; nothing was changed"
   docker compose exec -T wordpress tar -C /var/www/html/wp-content -czf - uploads > "backups/.partial-$ID.tgz" \
     || stop "the uploads backup failed; nothing was changed"
+  ID_PARTIAL=".partial-$ID"
+  { gzip -t "backups/$ID_PARTIAL.sql.gz" && [ -s "backups/$ID_PARTIAL.tgz" ] && tar -tzf "backups/$ID_PARTIAL.tgz" >/dev/null; } 2>/dev/null \
+    || stop "the backup did not verify (gzip -t / tar -tzf); nothing was changed"
   ln "backups/.partial-$ID.sql.gz" "backups/$ID.sql.gz" && ln "backups/.partial-$ID.tgz" "backups/$ID-uploads.tgz" \
     || stop "could not publish the backup $ID; nothing was changed"
   echo "backup: backups/$ID.sql.gz and backups/$ID-uploads.tgz"
@@ -139,6 +149,41 @@ for v in cfg["services"][svc].get("volumes") or []:
 if missing:
     print("; ".join(missing)); sys.exit(1)
 '
+# The one-off WP-CLI service (profile tools) runs no container to inspect, but deploys run their imports in it:
+# it must still bind the checkout's scripts/ at /scripts and content/ at /content, and mount whatever it shares
+# with the wordpress service (the WordPress files volume, theme, mu-plugins) from the same source.
+TOOLS=$(mktemp); TMPFILES+=("$TOOLS")
+docker compose --profile tools config --format json > "$TOOLS" || stop "docker compose --profile tools config failed: not recorded"
+WPCLI_CHECK='
+import json, os, sys
+cfg = json.load(open(sys.argv[1])); app = os.path.realpath(sys.argv[2])
+svcs = cfg.get("services") or {}; volumes = cfg.get("volumes") or {}
+def mounts(name):
+    out = {}
+    for v in (svcs.get(name) or {}).get("volumes") or []:
+        kind, src = v.get("type"), v.get("source")
+        if kind == "volume" and src:
+            src = (volumes.get(src) or {}).get("name") or src
+        elif kind == "bind" and src:
+            src = os.path.realpath(src)
+        out[v.get("target")] = (kind, src)
+    return out
+if "wpcli" not in svcs:
+    print("no wpcli service"); sys.exit(1)
+cli, wp = mounts("wpcli"), mounts("wordpress")
+bad = []
+for target, sub in (("/scripts", "scripts"), ("/content", "content")):
+    if cli.get(target) != ("bind", os.path.join(app, sub)):
+        bad.append("%s is not %s/ of the checkout" % (target, sub))
+for target, m in wp.items():
+    if target in cli and cli[target] != m:
+        bad.append("%s differs from the wordpress service" % target)
+if bad:
+    print("; ".join(bad)); sys.exit(1)
+'
+miss=$(python3 -I -c "$WPCLI_CHECK" "$TOOLS" "$APP_DIR") \
+  || stop "the wpcli service (profile tools) is wrong: ${miss:-see docker compose --profile tools config}: not recorded"
+
 while read -r svc; do
   [ -n "$svc" ] || continue
   want=$(docker compose config --hash "$svc" | awk -v s="$svc" '$1 == s { print $2 }') || want=""
