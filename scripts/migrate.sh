@@ -8,11 +8,12 @@
 # theme or setup changes go through a normal deploy first, so none is skipped. Steps, each stopping the script
 # (and so the record) when it fails: take the deploy lock (deploys and backups wait); check that no failed deploy
 # or rollback is pending; check the new Compose file (valid, and changing where data lives, not how the stack is
-# wired: see stack_check); back up the database and uploads under names of their own; write .migrate-in-progress (the target commit and that backup; deploys, backups and rollbacks refuse while it
-# exists) and fast-forward the checkout; open a shell for the migration itself, which must exit successfully; check
-# that the checkout is still exactly the commit and passes stack_check; ask for an explicit confirmation; check that every service runs the
-# new configuration with the configured volumes and bind mounts, and that /, /shop/ and /guides/ load; only then
-# record the commit in .deployed-commit and remove .migrate-in-progress.
+# wired: see stack_check); back up the database and uploads under names of their own; write .migrate-in-progress
+# (the target commit and that backup; deploys, backups and rollbacks refuse while it exists); stop the stack (no
+# writes during the copy); fast-forward the checkout; open a shell for the copy, which must exit successfully; check
+# the checkout and stack_check again; start the new configuration with Caddy on a private port, so no customer can
+# write to it yet, and check every service and the pages there; ask for an explicit confirmation; open it on
+# BIND_PORT, check the pages again; only then record the commit in .deployed-commit and remove .migrate-in-progress.
 #
 # A retry resumes from .migrate-in-progress: it reuses that first backup, taken before anything changed, and never
 # dumps the half-migrated stack. To abandon a migration instead: undo it, git reset --hard to the last deploy and
@@ -39,8 +40,9 @@ trap 'rm -f "${TMPFILES[@]}"' EXIT
 # so the one-off wpcli service is included though it runs no container) is compared with the last successful deploy:
 # - every bind of a checkout path (theme, mu-plugins, PHP and Caddy configuration, wpcli's /scripts and /content) is
 #   still there, same service, target and source: deploys change those files and rely on them reaching containers;
-# - every target that was persistent storage (a named volume or a bind: database, WordPress files, Caddy data) still
-#   is, never an anonymous volume or tmpfs, which a later down/up or recreate would replace with an empty one;
+# - every named volume (database, WordPress files, Caddy data) stays a named volume, never a bind (the deploy guards
+#   volumes by name, and data inside the checkout or in an unguarded host path is out of its reach), an anonymous
+#   volume or tmpfs, which a later down/up or recreate would replace with an empty one;
 # - mounts that shared one storage (the WordPress files volume in wordpress, wpcli and caddy, the theme…) still share
 #   one, with named volumes compared by resolved name and subpath and binds by real path (read-only modes may differ);
 # - nothing new is mounted beneath another mount (a volume at /content/posts or wp-content/plugins, a tmpfs, a config
@@ -84,8 +86,10 @@ for svc, mounts in old.items():
     for t, i in mounts.items():
         if in_checkout(i) and now.get(t) != i:
             bad.append("%s %s is no longer ./%s of the checkout" % (svc, t, os.path.relpath(i[1], app)))
-        elif persistent(i) and not persistent(now.get(t)):
-            bad.append("%s %s is no longer a named volume or bind" % (svc, t))
+        elif i[0] == "volume" and (now.get(t) or ("",))[0] != "volume":
+            bad.append("%s %s is no longer a named volume" % (svc, t))
+        elif i[0] == "bind" and now.get(t) != i and (now.get(t) or ("",))[0] != "volume":
+            bad.append("%s %s is no longer %s or a named volume" % (svc, t, i[1]))
 shared = {}
 for svc, mounts in old.items():
     for t, i in mounts.items():
@@ -215,10 +219,10 @@ docker compose --project-directory "$APP_DIR" -f "$OLD_YML" --profile '*' stop \
   || stop "could not stop the stack; check docker compose ps and run $0 $M again"
 [ "$HEAD" = "$M" ] || git merge --ff-only --no-overwrite-ignore --quiet "$M"
 echo "Checkout at ${M:0:7}; the deploy lock is held and the stack is stopped (the site is down). Migrate now in"
-echo "this shell: copy the data with no container running, then docker compose up -d --remove-orphans and check"
-echo "the site. Do not edit tracked files or move the checkout. Leave with 'exit' when done, or 'exit 1' to stop"
-echo "without recording (the stack then stays as you left it). Once the new configuration is up, the site is public"
-echo "and its database live: a fallback from then on must reconcile the orders it took (docs/deploy.md)."
+echo "this shell: copy the data. You may start db, redis or wordpress for the copy, but not caddy, the public"
+echo "entrance: after the shell this script starts the new configuration on a private port, checks it, and opens it"
+echo "to the public only when you confirm. Do not edit tracked files or move the checkout. Leave with 'exit' when"
+echo "the data is copied, or 'exit 1' to stop without recording (the stack then stays as you left it)."
 bash -i || stop "the migration shell exited with an error: not recorded. Run $0 $M again, or abandon the migration (docs/deploy.md)"
 
 # What runs must be what gets recorded: the checkout exactly at the commit, with no tracked file changed.
@@ -228,17 +232,10 @@ STATUS=$(git status --porcelain --untracked-files=no) || stop "git status failed
 
 miss=$(stack_check "$APP_DIR/docker-compose.yml") || stop "the configuration rewires the stack: ${miss:-see above}: not recorded"
 
-read -r -p "Is the data migrated and checked on the new configuration? Type yes to record ${M:0:7}: " answer \
-  || answer=""
-[ "$answer" = yes ] || stop "not confirmed: not recorded. Run $0 $M again when the migration is done"
-
 # Every service of the stack must run the new configuration (Compose's config hash on the container), not the
 # containers from before the migration that could still answer the page checks. The hash covers the service's own
 # definition but not top-level volume names, so the mounts of every container are compared too: each named volume
 # (by its resolved name) and bind source of the service must be mounted at its target.
-CFG=$(mktemp); MNT=$(mktemp); TMPFILES+=("$CFG" "$MNT")
-docker compose config --format json > "$CFG" || stop "docker compose config failed: not recorded"
-SERVICES=$(docker compose config --services) || stop "docker compose config failed: not recorded"
 MOUNTS_MATCH='
 import json, sys
 cfg = json.load(open(sys.argv[1])); svc = sys.argv[2]; mounts = json.load(open(sys.argv[3])) or []
@@ -261,28 +258,60 @@ for v in cfg["services"][svc].get("volumes") or []:
 if missing:
     print("; ".join(missing)); sys.exit(1)
 '
-while read -r svc; do
-  [ -n "$svc" ] || continue
-  want=$(docker compose config --hash "$svc" | awk -v s="$svc" '$1 == s { print $2 }') || want=""
-  ids=$(docker compose ps -q "$svc") || ids=""
-  [ -n "$want" ] && [ -n "$ids" ] || stop "service $svc is not running the new configuration: not recorded"
-  for id in $ids; do
-    got=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$id") || got=""
-    [ "$got" = "$want" ] || stop "service $svc still runs an older configuration (docker compose up -d --remove-orphans): not recorded"
-    docker inspect -f '{{json .Mounts}}' "$id" > "$MNT" || stop "docker inspect failed for service $svc: not recorded"
-    miss=$(python3 -I -c "$MOUNTS_MATCH" "$CFG" "$svc" "$MNT") \
-      || stop "service $svc does not mount ${miss:-what the configuration says} (docker compose up -d --force-recreate $svc): not recorded"
+verify_running() {
+  local cfg mnt services svc want ids id got miss
+  cfg=$(mktemp); mnt=$(mktemp); TMPFILES+=("$cfg" "$mnt")
+  docker compose config --format json > "$cfg" || stop "docker compose config failed: not recorded"
+  services=$(docker compose config --services) || stop "docker compose config failed: not recorded"
+  while read -r svc; do
+    [ -n "$svc" ] || continue
+    want=$(docker compose config --hash "$svc" | awk -v s="$svc" '$1 == s { print $2 }') || want=""
+    ids=$(docker compose ps -q "$svc") || ids=""
+    [ -n "$want" ] && [ -n "$ids" ] || stop "service $svc is not running the new configuration: not recorded"
+    for id in $ids; do
+      got=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$id") || got=""
+      [ "$got" = "$want" ] || stop "service $svc still runs an older configuration: not recorded"
+      docker inspect -f '{{json .Mounts}}' "$id" > "$mnt" || stop "docker inspect failed for service $svc: not recorded"
+      miss=$(python3 -I -c "$MOUNTS_MATCH" "$cfg" "$svc" "$mnt") \
+        || stop "service $svc does not mount ${miss:-what the configuration says}: not recorded"
+    done
+  done <<< "$services"
+}
+# pages_ok <port>: /, /shop/ and /guides/ answer 200 through Caddy on that local port.
+pages_ok() {
+  local path code
+  for path in / /shop/ /guides/; do
+    code=$(curl -s --connect-timeout 5 --max-time 20 -o /dev/null -w '%{http_code}' -H 'Host: tilegather.com' \
+      -H 'X-Forwarded-Proto: https' "http://127.0.0.1:$1$path") || code="failed"
+    [ "$code" = 200 ] || { echo "page $path answers $code on port $1"; return 1; }
   done
-done <<< "$SERVICES"
+}
 
+# The public reaches the site only through the host nginx, which proxies to BIND_PORT. The new configuration is
+# first started with Caddy on a free private port instead (Compose takes BIND_PORT from the environment before .env),
+# so the checks and the operator can try it while no customer can write to the new database; a failure up to here
+# leaves the old storage the only one that has taken orders, and falling back stays simple.
+unset BIND_PORT
 PORT=$(docker compose config --environment | awk 'index($0, "BIND_PORT=") == 1 { v = substr($0, 11) } END { print v }') \
   || stop "docker compose config failed after the migration: not recorded. Fix it and run $0 $M again"
 PORT=${PORT:-38090}
-for path in / /shop/ /guides/; do
-  code=$(curl -s --connect-timeout 5 --max-time 20 -o /dev/null -w '%{http_code}' -H 'Host: tilegather.com' \
-    -H 'X-Forwarded-Proto: https' "http://127.0.0.1:$PORT$path") || code="failed"
-  [ "$code" = 200 ] || stop "page $path answers $code: not recorded. Fix it and run $0 $M again, or abandon the migration (docs/deploy.md)"
-done
+PRIVATE=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])') \
+  || stop "could not find a free local port: not recorded"
+export BIND_PORT=$PRIVATE
+docker compose up -d --remove-orphans || stop "could not start the new configuration on port $PRIVATE: not recorded; the site is down"
+verify_running
+miss=$(pages_ok "$PRIVATE") || stop "$miss: not recorded; the site is down (not open to the public). Fix it and run $0 $M again, or fall back (docs/deploy.md)"
+echo "The new configuration runs privately: curl -H 'Host: tilegather.com' -H 'X-Forwarded-Proto: https' http://127.0.0.1:$PRIVATE/"
+read -r -p "Is the data migrated and checked there? Type yes to open the site to the public and record ${M:0:7}: " answer \
+  || answer=""
+[ "$answer" = yes ] || stop "not confirmed: not recorded; the site is down (not open to the public). Run $0 $M again when the migration is done"
+
+# From here the site is public and the new database is live: a stop after this point means fixing forward, and a
+# fallback must reconcile what the new database accepted (docs/deploy.md).
+unset BIND_PORT
+docker compose up -d --remove-orphans || stop "could not open the new configuration on port $PORT: not recorded. It may be live; fix forward"
+verify_running
+miss=$(pages_ok "$PORT") || stop "$miss: not recorded. The new database may already be live; fix forward and run $0 $M again"
 printf '%s\n%s\n' "$M" "manual-$(date +%Y%m%d%H%M%S)" > .deployed-commit.tmp
 mv .deployed-commit.tmp .deployed-commit
 rm -f .migrate-in-progress

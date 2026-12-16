@@ -157,12 +157,11 @@ content, theme or setup changes normally first, so none is skipped), and no fail
 Next it checks the new `docker-compose.yml`: Compose must accept it, and it may change where data lives but not how
 the stack is wired. Compared with the last deploy across all profiles (the one-off wpcli service included), every bind
 of a checkout path (theme, mu-plugins, PHP and Caddy configuration, wpcli's `/scripts` and `/content`) must stay as it
-is; every named volume or bind (database, WordPress files, Caddy data) must stay a named volume (or the bind it
-already was), never an anonymous volume or tmpfs, nor a new bind outside the checkout, which automatic deploys do not
-guard; mounts that shared one storage (the WordPress files in wordpress, wpcli and caddy) must still share one, by
-resolved volume name and subpath or real path; nothing new may be mounted beneath another mount; and a new bind inside
-the checkout must be a path the commit tracks. Data therefore moves only between named volumes, which automatic
-deploys then guard by name.
+is; every named volume (database, WordPress files, Caddy data) must stay a named volume, never a bind, an anonymous
+volume or tmpfs; mounts that shared one storage (the WordPress files in wordpress, wpcli and caddy) must still share
+one, by resolved volume name and subpath; nothing new may be mounted beneath another mount; and a new bind must be a
+path the commit tracks, inside the checkout. Data therefore moves only between named volumes, which automatic deploys
+then guard by name.
 
 Then, still under the lock, it backs up the database and uploads as `backups/premigrate-<commit>-<time>-<pid>.sql.gz`
 and `…-uploads.tgz`: names no other run can overwrite, both checked with `gzip -t` and the uploads archive with `tar
@@ -170,27 +169,27 @@ and `…-uploads.tgz`: names no other run can overwrite, both checked with `gzip
 It writes `.migrate-in-progress` (the target commit and that backup's name), so that from here on a retry always
 resumes with that backup, then stops every container of the stack, under both the last deploy's and the new
 configuration, so that no order, admin change or WP-Cron job writes to the old database after it is copied and
-MariaDB's files are at rest: the site is down from here until the migration starts it again. It fast-forwards the
-checkout and opens a shell: migrate there (copy the data with no container running, `docker compose up -d
---remove-orphans`, check the site; do not edit tracked files or move the checkout, a fix belongs in a new commit),
-then `exit`, or `exit 1` to stop. If it stops, the stack stays as you left it. Before the new configuration is
-started, falling back is simple: start the last deploy's configuration on the old storage, which nothing has written
-to since the stop. Once `docker compose up -d` has started the new configuration, the site is public again and the new
-database is the live one: it may take orders, admin changes and WP-Cron writes before the checks below finish, so fix
-forward and run the script again. Falling back from that point means reconciling what the new database accepted since
-the cutover (orders and their customers above all) into the old one by hand; never just restart the old storage or
-restore the premigration backup over it.
+MariaDB's files are at rest: the site is down from here. It fast-forwards the checkout and opens a shell: copy the
+data there (db, redis or wordpress may be started for the copy, but not caddy, the public entrance; do not edit
+tracked files or move the checkout, a fix belongs in a new commit), then `exit`, or `exit 1` to stop.
 
-The commit is recorded only if that shell exits successfully, the checkout is still exactly the commit with no tracked
-file changed, the configuration still passes the check above, you type `yes` at the prompt, every service runs a
-container with the new configuration (Compose's config hash) that mounts the configured named volumes (by their
-resolved names) and bind sources at their targets, and `/`, `/shop/` and `/guides/` load. Then `.migrate-in-progress`
-is removed. Otherwise it stops and says so: fix the cause and run `tilegather-migrate <commit>` again, which resumes
-with the first run's backup (verified again) instead of dumping the half-migrated stack. While `.migrate-in-progress`
-exists, automatic deploys, the nightly backup and rollbacks refuse to run. To abandon a migration instead, undo it
-(restore from its backup if needed), `git reset --hard` the checkout to the last deploy and delete
-`.migrate-in-progress`. The migration commit's own automatic deploy waits for the lock and then finds the server
-already at that commit.
+After the shell the checkout must still be exactly the commit with no tracked file changed, and the configuration must
+still pass the check above. The script then starts the new configuration with Caddy on a free private port instead of
+`BIND_PORT` (the host nginx, the only way in for the public, still gets no answer), checks that every service runs a
+container with the new configuration (Compose's config hash) mounting the configured named volumes and bind sources,
+and that `/`, `/shop/` and `/guides/` load there, and prints a `curl` line to try it. Only when you type `yes` does it
+restart Caddy on `BIND_PORT`, check the pages again and record the commit, then remove `.migrate-in-progress`.
+Otherwise it stops and says so: fix the cause and run `tilegather-migrate <commit>` again, which resumes with the
+first run's backup (verified again) instead of dumping the half-migrated stack.
+
+Up to the `yes`, no customer can have written to the new database, so falling back is simple: start the last deploy's
+configuration on the old storage (`git reset --hard` the checkout to the last deploy, `docker compose up -d`), which
+nothing has written to since the stop, and delete `.migrate-in-progress`. After the `yes` the site is public and the
+new database is live: fix forward, and a fallback from then on means reconciling what the new database accepted
+(orders and their customers above all) into the old one by hand; never just restart the old storage or restore the
+premigration backup over it. While `.migrate-in-progress` exists, automatic deploys, the nightly backup and rollbacks
+refuse to run. The migration commit's own automatic deploy waits for the lock and then finds the server already at
+that commit.
 
 ## Rollback
 
