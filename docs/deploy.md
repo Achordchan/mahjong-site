@@ -41,7 +41,8 @@ then only what the changed files need:
 
 A theme-only push therefore never touches products, prices, shipping or plugin settings. When a section is
 imported, the repository wins for the items it lists (names, prices, publish status, variations); existing stock
-status is kept. The workflow then checks `/`, `/shop/` and `/guides/` over HTTPS.
+status is kept. If the importer cannot import an item (bad JSON, missing page, failed save), it lists each one
+and the deploy fails, so the Actions run turns red instead of passing with content left out. The workflow then checks `/`, `/shop/` and `/guides/` over HTTPS.
 
 Manual run: Actions > Deploy > Run workflow on `main`. Tick "full sync" to also run `setup-wordpress.sh` and every
 import section (this resets shipping and store settings to the repository's values).

@@ -18,6 +18,7 @@
 #   caddy/*, php/*                             -> recreate the caddy / wordpress container (single-file bind mounts
 #                                                keep the old file until the container is recreated)
 #   anything else (theme, mu-plugins)          -> nothing extra: they are bind-mounted directories
+# Setup and import output is shown in full; an item the importer cannot import fails the deploy.
 # "deploy <sha> full" (a manual run with full sync) runs setup and every import section.
 #
 # It never touches other sites, host nginx, the .env file, blog_public or the coming-soon switch.
@@ -80,7 +81,7 @@ fi
 
 if [ "$FULL" = yes ] || changed '^scripts/setup-wordpress\.sh$'; then
   log "running setup-wordpress.sh"
-  docker compose --profile tools run --rm -T wpcli sh /scripts/setup-wordpress.sh 2>&1 | tail -n 20
+  docker compose --profile tools run --rm -T wpcli sh /scripts/setup-wordpress.sh 2>&1
 fi
 
 SECTIONS=()
@@ -93,7 +94,7 @@ else
 fi
 if [ ${#SECTIONS[@]} -gt 0 ]; then
   log "importing content: ${SECTIONS[*]}"
-  docker compose --profile tools run --rm -T wpcli wp eval-file /scripts/import-content.php "${SECTIONS[@]}" 2>&1 | tail -n 40
+  docker compose --profile tools run --rm -T wpcli wp eval-file /scripts/import-content.php "${SECTIONS[@]}" 2>&1
 else
   log "no content changes to import"
 fi

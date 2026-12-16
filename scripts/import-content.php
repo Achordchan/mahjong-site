@@ -14,16 +14,20 @@ foreach ($tg_sections as $s) {
     if (!in_array($s, ['categories', 'pages', 'posts', 'products'], true)) WP_CLI::error("unknown section $s");
 }
 $tg_do = function ($s) use ($tg_sections) { return in_array($s, $tg_sections, true); };
+// Every item that cannot be imported is reported and counted; the run then exits non-zero (see the end of the file)
+// so a deploy does not pass with content silently left out.
+$GLOBALS['tg_failures'] = 0;
+function tg_warn($msg) { $GLOBALS['tg_failures']++; WP_CLI::warning($msg); }
 $dir = '/content/categories';
 foreach ($tg_do('categories') ? glob("$dir/*.json") : [] as $file) {
     $d = json_decode(file_get_contents($file), true);
-    if (!$d || empty($d['slug'])) { WP_CLI::warning("skip $file"); continue; }
+    if (!$d || empty($d['slug'])) { tg_warn("skip $file"); continue; }
     $parent = 0;
     if (!empty($d['parent'])) { $p = get_term_by('slug', $d['parent'], 'product_cat'); $parent = $p ? $p->term_id : 0; }
     $term = get_term_by('slug', $d['slug'], 'product_cat');
     $args = ['name' => $d['name'], 'slug' => $d['slug'], 'description' => $d['intro'] ?? '', 'parent' => $parent];
     if ($term) { wp_update_term($term->term_id, 'product_cat', $args); $id = $term->term_id; }
-    else { $r = wp_insert_term($d['name'], 'product_cat', $args); if (is_wp_error($r)) { WP_CLI::warning($r->get_error_message()); continue; } $id = $r['term_id']; }
+    else { $r = wp_insert_term($d['name'], 'product_cat', $args); if (is_wp_error($r)) { tg_warn($r->get_error_message()); continue; } $id = $r['term_id']; }
     $html = "$dir/{$d['slug']}.html";
     if (is_file($html)) update_term_meta($id, 'tg_bottom_content', file_get_contents($html));
     // Yoast term SEO fields; re-save the term afterwards so Yoast rebuilds its indexable.
@@ -40,7 +44,7 @@ foreach ($tg_do('categories') ? glob("$dir/*.json") : [] as $file) {
 foreach ($tg_do('pages') ? glob('/content/pages/*.html') : [] as $file) {
     $slug = basename($file, '.html');
     $page = get_page_by_path($slug);
-    if (!$page) { WP_CLI::warning("no page /$slug/"); continue; }
+    if (!$page) { tg_warn("no page /$slug/"); continue; }
     wp_update_post(['ID' => $page->ID, 'post_content' => file_get_contents($file)]);
     WP_CLI::success("page /$slug/");
 }
@@ -48,7 +52,7 @@ foreach ($tg_do('pages') ? glob('/content/pages/*.html') : [] as $file) {
 $page_meta = $tg_do('pages') ? (json_decode((string) @file_get_contents('/content/pages/meta.json'), true) ?: []) : [];
 foreach ($page_meta as $slug => $m) {
     $page = get_page_by_path($slug);
-    if (!$page) { WP_CLI::warning("no page /$slug/ for meta"); continue; }
+    if (!$page) { tg_warn("no page /$slug/ for meta"); continue; }
     update_post_meta($page->ID, '_yoast_wpseo_title', $m['seo_title'] ?? '');
     update_post_meta($page->ID, '_yoast_wpseo_metadesc', $m['meta_description'] ?? '');
     wp_update_post(['ID' => $page->ID]); // re-save so Yoast refreshes its indexable
@@ -60,7 +64,7 @@ foreach ($tg_do('posts') ? glob('/content/posts/*.json') : [] as $file) {
     $d = json_decode(file_get_contents($file), true);
     $slug = basename($file, '.json');
     $html = "/content/posts/$slug.html";
-    if (!$d || !is_file($html)) { WP_CLI::warning("skip post $slug"); continue; }
+    if (!$d || !is_file($html)) { tg_warn("skip post $slug"); continue; }
     $existing = get_posts(['name' => $slug, 'post_type' => 'post', 'post_status' => 'any', 'numberposts' => 1]);
     $cat_id = 0;
     if (!empty($d['category'])) {
@@ -76,7 +80,7 @@ foreach ($tg_do('posts') ? glob('/content/posts/*.json') : [] as $file) {
     if ($cat_id) { $post['post_category'] = [$cat_id]; }
     if ($existing) { $post['ID'] = $existing[0]->ID; $id = wp_update_post($post, true); }
     else { $id = wp_insert_post($post, true); }
-    if (is_wp_error($id)) { WP_CLI::warning($id->get_error_message()); continue; }
+    if (is_wp_error($id)) { tg_warn($id->get_error_message()); continue; }
     // Featured image: import once, keyed by file name.
     if (!empty($d['image']) && is_file("/content/posts/{$d['image']}")) {
         $att = get_posts(['post_type' => 'attachment', 'meta_key' => '_tg_source', 'meta_value' => $d['image'], 'numberposts' => 1]);
@@ -87,7 +91,7 @@ foreach ($tg_do('posts') ? glob('/content/posts/*.json') : [] as $file) {
             require_once ABSPATH . 'wp-admin/includes/media.php';
             $tmp = wp_tempnam($d['image']); copy("/content/posts/{$d['image']}", $tmp);
             $att_id = media_handle_sideload(['name' => $d['image'], 'tmp_name' => $tmp], $id);
-            if (is_wp_error($att_id)) { WP_CLI::warning($att_id->get_error_message()); $att_id = 0; }
+            if (is_wp_error($att_id)) { tg_warn($att_id->get_error_message()); $att_id = 0; }
             else { update_post_meta($att_id, '_tg_source', $d['image']); }
         }
         if ($att_id) {
@@ -252,7 +256,8 @@ $alts = $tg_do('products') ? (json_decode((string) @file_get_contents('/content/
 foreach ($alts as $file => $alt) {
     $aid = tg_attachment_by_file($file);
     if ($aid) update_post_meta($aid, '_wp_attachment_image_alt', $alt);
-    else WP_CLI::warning("alt: no media $file");
+    else tg_warn("alt: no media $file");
 }
 WP_CLI::success(count($alts) . ' image alts set');
 flush_rewrite_rules(false);
+if ($GLOBALS['tg_failures'] > 0) WP_CLI::error($GLOBALS['tg_failures'] . ' item(s) could not be imported; see the warnings above');
