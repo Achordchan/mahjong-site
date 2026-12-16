@@ -144,7 +144,10 @@ without it), as root:
   imported stays published (unpublish it in WordPress admin). The one destructive step is variations: a variation
   removed from `products.json` is deleted for good, and reverting recreates it with a new ID and default stock
   settings.
-- `tilegather-rollback full`: also restores the dump, so the previous state comes back exactly. It undoes orders
+- `tilegather-rollback full`: also restores the dump, so the database comes back exactly as it was. Files in the
+  WordPress volume (plugins, uploads) are not restored, and need not be: on an existing site a deploy only adds
+  there (setup installs a plugin only if it is missing and writes the Redis drop-in; imports add images) and never
+  deletes, so the restored database finds every file it uses; anything added is just unused. It undoes orders
   and edits made since the dump was taken, so check first. The site goes offline (the checkout is reset first, then every container of the stack is
   removed with that known-good `docker-compose.yml`, including services only the failed commit defined, and only db
   and redis are started again, so no visitor, admin or WP-Cron can write), once MariaDB reports ready the database is emptied (so tables the

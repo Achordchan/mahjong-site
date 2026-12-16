@@ -7,7 +7,12 @@ cd /var/www/html
 # Option update that does not abort when the value is unchanged.
 opt() { wp option update "$@" >/dev/null 2>&1 || wp option get "$1" >/dev/null 2>&1 || echo "WARN: could not set $1"; }
 
+# Files: on an existing site this script only adds (a missing plugin, the Redis object-cache drop-in) and never
+# deletes, so a full rollback (database restored, files kept) never meets a database that needs files this script
+# removed. The clean-up of WordPress's bundled extras runs only right after a fresh install.
+FRESH=no
 if ! wp core is-installed 2>/dev/null; then
+  FRESH=yes
   wp core install --url="$SITE_URL" --title="$SITE_TITLE" \
     --admin_user="$WP_ADMIN_USER" --admin_email="$WP_ADMIN_EMAIL" \
     --admin_password="$WP_ADMIN_PASSWORD" --skip-email
@@ -23,9 +28,11 @@ for p in woocommerce woocommerce-paypal-payments wordpress-seo redis-cache; do
     wp plugin install "$p" --activate || { sleep 5; wp plugin install "$p" --activate; }
   fi
 done
-wp plugin delete akismet hello 2>/dev/null || true
 wp theme activate tilegather
-for t in $(wp theme list --field=name --status=inactive); do wp theme delete "$t" || true; done
+if [ "$FRESH" = yes ]; then
+  wp plugin delete akismet hello 2>/dev/null || true
+  for t in $(wp theme list --field=name --status=inactive); do wp theme delete "$t" || true; done
+fi
 wp redis enable 2>/dev/null || true
 
 # --- Core settings ---
