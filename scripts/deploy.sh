@@ -41,7 +41,8 @@ WANT=""; [[ $REQ =~ ^deploy\ ([0-9a-f]{7,40}) ]] && WANT=${BASH_REMATCH[1]}
 
 cd "$APP_DIR"
 exec 9>"$APP_DIR/.deploy.lock"
-if ! flock -n 9; then echo "another deploy is running"; exit 75; fi
+# Waits for a running deploy, rollback or nightly backup (all share this lock) instead of failing the push.
+if ! flock -w 900 9; then echo "another deploy, rollback or backup still holds the lock after 15 min"; exit 75; fi
 . ./.env
 log() { echo "[$(date -u +%H:%M:%S)] $*"; }
 if [ -e .restore-in-progress ]; then
@@ -210,21 +211,35 @@ if [ "$DB_RECOVERY" = yes ]; then
   for _ in $(seq 1 30); do db_up && break; sleep 2; done
   if ! take_dump "$(date +%Y%m%d-%H%M%S)"; then log "ERROR: database still unavailable after applying Compose"; exit 1; fi
 fi
+DB_CHANGED=no rc=0
 if has setup; then
   log "running setup-wordpress.sh"
-  docker compose --profile tools run --rm -T wpcli sh /scripts/setup-wordpress.sh 2>&1
+  DB_CHANGED=yes
+  docker compose --profile tools run --rm -T wpcli sh /scripts/setup-wordpress.sh 2>&1 || rc=$?
 fi
 
 SECTIONS=()
 for s in categories pages posts products; do
   if has "import:$s"; then SECTIONS+=("$s"); fi
 done
-if [ ${#SECTIONS[@]} -gt 0 ]; then
+if [ "$rc" != 0 ]; then
+  log "ERROR: setup-wordpress.sh failed (exit $rc)"
+elif [ ${#SECTIONS[@]} -gt 0 ]; then
   log "importing content: ${SECTIONS[*]}"
-  docker compose --profile tools run --rm -T wpcli wp eval-file /scripts/import-content.php "${SECTIONS[@]}" 2>&1
+  DB_CHANGED=yes
+  docker compose --profile tools run --rm -T wpcli wp eval-file /scripts/import-content.php "${SECTIONS[@]}" 2>&1 || rc=$?
 else
   log "no content changes to import"
 fi
+# WP-CLI runs without the storefront's WP_REDIS_HOST, so its writes do not reach the object cache: clear the site's
+# own Redis container directly, also after a failed step (which may have saved part of its changes), so visitors
+# never get cached data that no longer matches the database. The deploy only succeeds if this worked.
+if [ "$DB_CHANGED" = yes ]; then
+  flushed=$(docker compose exec -T redis redis-cli FLUSHALL 2>&1) || true
+  if [ "$flushed" != OK ]; then log "ERROR: Redis flush failed: $flushed"; exit 1; fi
+  log "object cache flushed"
+fi
+if [ "$rc" != 0 ]; then exit "$rc"; fi
 
 # Healthy = for each of these pages (the same ones the workflow then checks over HTTPS), curl completed the whole
 # response (exit 0) with HTTP 200. Only then is the deploy recorded as successful.

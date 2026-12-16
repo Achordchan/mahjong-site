@@ -21,7 +21,10 @@ sites behind the host nginx. Rules: add only, never modify existing sites or con
    Then `certbot certonly --webroot -w /var/www/letsencrypt -d tilegather.com -d www.tilegather.com --deploy-hook "systemctl reload nginx"`,
    point the symlinks at `/etc/letsencrypt/live/tilegather.com/{fullchain,privkey}.pem`, `nginx -t && systemctl reload nginx`,
    and switch Cloudflare SSL mode to "Full (strict)".
-6. Backups: cron `scripts/backup.sh` nightly.
+6. Backups: install `scripts/backup.sh` as `/usr/local/sbin/tilegather-backup` (the loop under "One-time setup") and run it
+   nightly from root's crontab: `30 3 * * * /usr/local/sbin/tilegather-backup >> /opt/tilegather/backups/backup.log 2>&1`.
+   It takes the deploy lock (waiting up to 30 min for a running deploy or rollback) and skips the night, with an
+   error in the log, while a full rollback is unfinished, so it never keeps a dump of a half-restored database.
 
 ## Updates (automatic)
 
@@ -41,6 +44,10 @@ even if a later commit reverts the files) needs:
 | `caddy/`, `php/` | recreate the caddy / wordpress container |
 | `wp-content/` (theme, mu-plugins) | graceful PHP-FPM reload so OPcache drops old code before the health check |
 
+After `setup-wordpress.sh` or an import (also a failed one) the site's Redis object cache is flushed
+(`redis-cli FLUSHALL` in its own container, which must answer `OK`, or the deploy fails): WP-CLI writes straight
+to the database without the storefront's cache settings, so this is what makes new prices and pages show.
+
 A theme-only push therefore never touches products, prices, shipping or plugin settings. When a section is
 imported, the repository wins for the items it lists (names, prices, publish status, variations); existing stock
 status is kept. If the importer cannot import an item (bad JSON, missing page, failed save), it lists each one
@@ -59,9 +66,9 @@ boundary: keep the repository owner as the only person who can push or merge.
 # Do not git pull first: the first automatic deploy compares against the commit the server is on now.
 # (Before the pull request that adds deploy.sh is merged, fetch its branch instead of main.)
 cd /opt/tilegather && git fetch origin main
-# Install (and later update) the forced-command deploy script and the rollback script outside the checkout,
-# atomically: a failed read never truncates a live copy.
-for f in deploy rollback; do
+# Install (and later update) the forced-command deploy script, the rollback script and the nightly backup outside
+# the checkout (a code rollback must not bring back older copies), atomically: a failed read never truncates a live copy.
+for f in deploy rollback backup; do
   git show "FETCH_HEAD:scripts/$f.sh" > "/usr/local/sbin/.tilegather-$f.new" \
     && bash -n "/usr/local/sbin/.tilegather-$f.new" && chmod 755 "/usr/local/sbin/.tilegather-$f.new" \
     && mv -f "/usr/local/sbin/.tilegather-$f.new" "/usr/local/sbin/tilegather-$f" \
@@ -72,6 +79,11 @@ echo "restrict,command=\"/usr/local/sbin/tilegather-deploy\" $(cat /root/.ssh/ti
 # DEPLOY_KNOWN_HOSTS, read from the server's own host key (not from a network scan):
 echo "<server-ip> $(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)"          # SSH on port 22
 echo "[<server-ip>]:<port> $(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)" # any other port
+# Nightly backup from the installed copy (replaces any older cron line that ran scripts/backup.sh in the checkout):
+# root's crontab also holds the other services' jobs: save it first and only write it back if that worked.
+crontab -l > /root/crontab.bak-$(date +%Y%m%d) \
+  && { grep -v 'scripts/backup.sh' /root/crontab.bak-$(date +%Y%m%d); echo '30 3 * * * /usr/local/sbin/tilegather-backup >> /opt/tilegather/backups/backup.log 2>&1'; } | crontab - \
+  && crontab -l | grep tilegather-backup
 ```
 
 Then in GitHub: Settings > Environments > New environment `production`, set "Deployment branches and tags" to
@@ -81,7 +93,8 @@ Then in GitHub: Settings > Environments > New environment `production`, set "Dep
 
 `restrict` turns off port forwarding, agent forwarding and terminals; `command=` makes the key run only the deploy,
 which accepts nothing but `deploy [<sha>] [full]`. To revoke: delete that line from `/root/.ssh/authorized_keys`.
-When `scripts/deploy.sh` changes, re-run the `git show` line by hand (the key keeps running the old copy until then).
+When `scripts/deploy.sh`, `rollback.sh` or `backup.sh` changes, re-run the install loop by hand (the server keeps
+running the old copies until then).
 
 ### Manual update
 
@@ -113,8 +126,8 @@ without it), as root:
   everything passed, the failed attempt's state files and `.restore-in-progress` are removed and the next deploy
   starts clean.
 
-Both hold the deploy lock for the whole run (they refuse to start while a deploy runs, and no deploy can start until
-they finish) and stop at the first failure with `ROLLBACK INCOMPLETE`, keeping their state: fix the cause and run
+Both hold the deploy lock for the whole run (they refuse to start while a deploy or the nightly backup runs, and no
+deploy or backup can start until they finish) and stop at the first failure with `ROLLBACK INCOMPLETE`, keeping their state: fix the cause and run
 the same command again. They refuse when there is no failed attempt, including when the last deploy succeeded and
 only its clean-up was interrupted, and `code` refuses while a `full` rollback is unfinished. If
 `.restore-in-progress` holds anything but `started` or `restored`, both refuse: check the database and site by hand. Afterwards revert the

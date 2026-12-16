@@ -27,7 +27,7 @@ main() {
   local APP_DIR=/opt/tilegather
   cd "$APP_DIR"
   exec 9>"$APP_DIR/.deploy.lock"
-  if ! flock -n 9; then echo "a deploy is running; try again when it has finished" >&2; exit 75; fi
+  if ! flock -n 9; then echo "a deploy or the nightly backup is running; try again when it has finished" >&2; exit 75; fi
   # shellcheck disable=SC1091
   . ./.env
 
@@ -81,12 +81,20 @@ main() {
       if [ "$i" = 30 ]; then echo "database not ready after 60 s" >&2; exit 1; fi
       sleep 2
     done
-    # Into an empty database: tables created after the dump (say by a plugin the failed change installed) must go too.
+    # Into an empty database: tables and views created after the dump (say by a plugin the failed change installed)
+    # must go too. Views need DROP VIEW, so they go first; then every other table. The dump (mariadb-dump defaults)
+    # holds tables, views and triggers but no stored routines or events, so those are left as they are.
     docker compose exec -T db sh -c 'MYSQL_PWD="$MARIADB_PASSWORD" exec mariadb -N -u"$MARIADB_USER" "$MARIADB_DATABASE"' <<'SQL'
 SET FOREIGN_KEY_CHECKS = 0;
 SET SESSION group_concat_max_len = 1000000;
+SET @v = (SELECT GROUP_CONCAT(CONCAT('`', REPLACE(table_name, '`', '``'), '`')) FROM information_schema.tables
+          WHERE table_schema = DATABASE() AND table_type = 'VIEW');
+SET @s = IF(@v IS NULL, 'DO 0', CONCAT('DROP VIEW ', @v));
+PREPARE st FROM @s;
+EXECUTE st;
+DEALLOCATE PREPARE st;
 SET @t = (SELECT GROUP_CONCAT(CONCAT('`', REPLACE(table_name, '`', '``'), '`')) FROM information_schema.tables
-          WHERE table_schema = DATABASE());
+          WHERE table_schema = DATABASE() AND table_type <> 'VIEW');
 SET @s = IF(@t IS NULL, 'DO 0', CONCAT('DROP TABLE ', @t));
 PREPARE st FROM @s;
 EXECUTE st;

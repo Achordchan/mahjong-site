@@ -1,11 +1,23 @@
 #!/bin/bash
-# Nightly backup: database dump + uploads, keeps 14 days. Run from the repo directory on the server.
-# Cron example: 30 3 * * * cd /opt/tilegather && sh scripts/backup.sh >> backups/backup.log 2>&1
-# Re-run under bash when started with sh (the cron line above), for pipefail: a failed dump must not pass as a backup.
+# Nightly backup: database dump + uploads, keeps 14 days.
+# Runs as the installed copy /usr/local/sbin/tilegather-backup (see docs/deploy.md), outside the checkout, so a code
+# rollback to an older commit cannot bring back a version without the lock and rollback checks below.
+# Cron: 30 3 * * * /usr/local/sbin/tilegather-backup >> /opt/tilegather/backups/backup.log 2>&1
+# Re-run under bash when started with sh, for pipefail: a failed dump must not pass as a backup.
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 set -euo pipefail
 umask 077
-cd "$(dirname "$0")/.."
+APP_DIR=/opt/tilegather
+cd "$APP_DIR"
+# The deploy lock, shared with deploys and rollbacks: never dump a database one of them is changing. Waits for a
+# running one to finish (deploys and rollbacks take minutes).
+exec 9>"$APP_DIR/.deploy.lock"
+if ! flock -w 1800 9; then echo "$(date '+%F %T') backup skipped: a deploy or rollback still holds the lock after 30 min" >&2; exit 1; fi
+# An unfinished full rollback can leave the database empty or half-restored; such a dump must never be kept as a
+# nightly backup. Finish the rollback first (tilegather-rollback full).
+if [ -e .restore-in-progress ]; then
+  echo "$(date '+%F %T') backup skipped: a full database rollback is unfinished ($(cat .restore-in-progress))" >&2; exit 1
+fi
 . ./.env
 mkdir -p backups
 TS=$(date +%Y%m%d-%H%M)
