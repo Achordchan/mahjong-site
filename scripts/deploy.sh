@@ -393,36 +393,46 @@ print("\n".join(sorted({(vols.get(v["source"]) or {}).get("name") or v["source"]
 fi
 # Single files bind-mounted into the services a plain docker compose up runs: Docker keeps the file it mounted, so a
 # container only sees a new version of one when it is recreated (directories show their new files at once).
-if ! FILE_BINDS=$(docker compose --project-directory "$CHECK_DIR" -f "$CHECK_DIR/docker-compose.yml" config --format json \
-    | python3 -I -c 'import json, os, sys
-root = os.path.realpath(sys.argv[1])
-cfg = json.load(sys.stdin)
-for name, svc in (cfg.get("services") or {}).items():
-    srcs = [v.get("source") or "" for v in svc.get("volumes") or [] if v.get("type") == "bind"]
-    # File-backed configs and secrets are bind-mounted files too.
-    for kind in ("configs", "secrets"):
-        for c in svc.get(kind) or []:
-            c = c if isinstance(c, dict) else {"source": c}
-            srcs.append(((cfg.get(kind) or {}).get(c.get("source") or "") or {}).get("file") or "")
-    for s in srcs:
-        src = os.path.realpath(s) if s else ""
-        if src and os.path.isfile(src) and src.startswith(root + os.sep):
-            # The file itself, and every symlink on the way to it (the path as written and each symlinked directory
-            # above it): retargeting a symlink to another, unchanged file changes the mounted file too.
-            paths = {os.path.relpath(src, root)}
-            given = os.path.relpath(os.path.abspath(s), root)
-            if not given.startswith(".." + os.sep):
-                parts = given.split(os.sep)
-                for i in range(1, len(parts) + 1):
-                    if os.path.islink(os.path.join(root, *parts[:i])):
-                        paths.add(os.path.join(*parts[:i]))
-            for rel in sorted(paths):
-                # One record per line, service and path separated by a tab: a name that cannot be written that way
-                # exactly (control characters, surrounding spaces) is refused rather than silently misread.
-                if any(ord(ch) < 32 or ord(ch) == 127 for ch in name + rel) or rel != rel.strip() or name != name.strip():
-                    sys.exit(f"mounted file {rel!r} of {name!r} has a name the deploy cannot track")
-                print(f"{name}\t{rel}")
-' "$CHECK_DIR"); then
+read -r -d '' FILE_MOUNTS <<'PY' || true
+import json, os, subprocess, sys
+
+def files(d):
+    """{service: {(kind, target): path of the mounted file, resolved, relative to the checkout}} for every file the
+    services of a plain docker compose up mount from checkout d: bind mounts, and file-backed configs and secrets."""
+    out = subprocess.run(["docker", "compose", "--project-directory", d, "-f", os.path.join(d, "docker-compose.yml"),
+                          "config", "--format", "json"], stdout=subprocess.PIPE, check=True).stdout
+    cfg, root, res = json.loads(out), os.path.realpath(d), {}
+    for name, svc in (cfg.get("services") or {}).items():
+        m = []
+        for v in svc.get("volumes") or []:
+            if v.get("type") == "bind":
+                m.append((("bind", v.get("target") or ""), v.get("source") or ""))
+        for kind, base in (("configs", "/"), ("secrets", "/run/secrets/")):
+            for c in svc.get(kind) or []:
+                c = c if isinstance(c, dict) else {"source": c}
+                t = c.get("target") or c.get("source") or ""
+                m.append(((kind, t if t.startswith("/") else base + t),
+                          ((cfg.get(kind) or {}).get(c.get("source") or "") or {}).get("file") or ""))
+        for key, s in m:
+            src = os.path.realpath(s) if s else ""
+            if src and os.path.isfile(src) and src.startswith(root + os.sep):
+                res.setdefault(name, {})[key] = os.path.relpath(src, root)
+    return res
+
+live, new = files(sys.argv[1]), files(sys.argv[2])
+for name, mounts in sorted(new.items()):
+    # A service that mounts another file now (a changed declaration, or a symlink anywhere on the way that points
+    # elsewhere) is recreated even if no file's content changed.
+    if name in live and live[name] != mounts:
+        print(f"R\t{name}\t")
+    for rel in sorted(set(mounts.values())):
+        # One record per line, tab-separated: a name that cannot be written that way exactly (control characters,
+        # surrounding spaces) is refused rather than silently misread.
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in name + rel) or rel != rel.strip() or name != name.strip():
+            sys.exit(f"mounted file {rel!r} of {name!r} has a name the deploy cannot track")
+        print(f"F\t{name}\t{rel}")
+PY
+if ! FILE_BINDS=$(python3 -I -c "$FILE_MOUNTS" "$REF_DIR" "$CHECK_DIR"); then
   rm -rf "$CHECK_PARENT"; log "ERROR: could not list the file mounts of ${NEW:0:7}; nothing was changed."; exit 1
 fi
 rm -rf "$CHECK_PARENT"
@@ -483,8 +493,11 @@ OPS=()
 [ -s .deploy-pending ] && mapfile -t OPS < .deploy-pending
 if changed caddy/; then OPS+=(recreate:caddy); fi
 if changed php/; then OPS+=(recreate:wordpress); fi
-while IFS=$'\t' read -r svc rel; do
-  if [ -n "$svc" ] && changed ":(literal)$rel"; then OPS+=("recreate:$svc"); fi
+while IFS=$'\t' read -r kind svc rel; do
+  case "$kind" in
+    R) OPS+=("recreate:$svc") ;;
+    F) if changed ":(literal)$rel"; then OPS+=("recreate:$svc"); fi ;;
+  esac
 done <<< "$FILE_BINDS"
 if changed wp-content/; then OPS+=(reload:php); fi
 if [ "$FULL" = yes ] || changed scripts/setup-wordpress.sh; then OPS+=(setup); fi

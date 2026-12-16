@@ -35,7 +35,11 @@ git clone -q --branch main "$T/origin.git" "$T/app"
 sed -e 's#^SITE_URL=.*#SITE_URL=https://tilegather.com/#' "$REPO/.env.example" > "$T/app/.env"
 sed -e "s#/opt/tilegather#$T/app#g" -e 's/flock -w 2700 9/flock -w 1 9/' "$REPO/scripts/deploy.sh" > "$T/deploy.sh"
 sed -e "s#/opt/tilegather#$T/app#g" "$REPO/scripts/rollback.sh" > "$T/rollback.sh"
-grep -q "$T/app" "$T/deploy.sh" && grep -q "$T/app" "$T/rollback.sh" && ! grep -q /opt/tilegather "$T/deploy.sh" "$T/rollback.sh"
+# The copies must work on the temporary checkout only: an explicit check (errexit does not apply inside && lists).
+for f in "$T/deploy.sh" "$T/rollback.sh"; do
+  if ! grep -qF -- "$T/app" "$f"; then echo "$f does not use the test checkout; not running"; exit 2; fi
+  if grep -qF /opt/tilegather "$f"; then echo "$f still names /opt/tilegather; not running"; exit 2; fi
+done
 set +e
 
 PASS=0 FAIL=0
@@ -141,6 +145,16 @@ commit "retarget the symlink" sh -c 'ln -sfn test-b.conf content/test.conf'
 deploy
 check "retargeting the symlink deploys" rc_is 0
 check "and recreates redis" logged "compose up -d --force-recreate --no-deps redis"
+chain() { ln -sfn current.conf content/test.conf; ln -sfn test-a.conf content/current.conf; }
+commit "config through two symlinks" chain
+deploy
+check "a config through two symlinks deploys" rc_is 0
+commit "retarget the middle symlink" sh -c 'ln -sfn test-b.conf content/current.conf'
+deploy
+check "retargeting only the middle symlink recreates redis" logged "compose up -d --force-recreate --no-deps redis"
+commit "point the declaration at another existing file" sed -i 's#file: ./content/test.conf#file: ./content/test-a.conf#' docker-compose.yml
+deploy
+check "switching the declaration to another existing file recreates redis" logged "compose up -d --force-recreate --no-deps redis"
 
 echo "== interrupted full restore: stopping needs a typed restore, started never goes back"
 commit "bad content 2" touch_page
