@@ -137,7 +137,7 @@ deploy lock, refuses to run during an unfinished rollback, and does the backup, 
 ### What a deploy refuses (nothing is changed)
 
 Before touching anything, a deploy checks the incoming commit and stops if it: tracks a server-local path (`.env`,
-`backups/`, the deploy and rollback state files), adds another Compose file, has a `docker-compose.yml` that Compose
+`backups/`, the deploy, rollback and migration state files), adds another Compose file, has a `docker-compose.yml` that Compose
 rejects with that commit's files and the server's `.env`, changes the Compose project name, points a live
 named-volume mount (database, WordPress files, Caddy certificates) at another volume, or drops, moves or changes
 the kind of a live bind mount (wpcli's `/scripts` and `/content`, theme, mu-plugins, PHP and Caddy configuration),
@@ -155,14 +155,19 @@ commit is on `main`, directly extends the last successful deploy and changes not
 (deploy content, theme or setup changes normally first, so none is skipped), and no failed deploy or rollback is
 pending. Still under the lock it backs up the database and uploads as `backups/premigrate-<commit>-<time>-<pid>.sql.gz`
 and `…-uploads.tgz`: names no other run can overwrite, which the nightly and deploy rotations leave alone (delete
-them by hand once the migration has proved itself); a retry after the checkout has moved keeps the first run's
-backup instead of taking another. It checks the new `docker-compose.yml`, fast-forwards the checkout and opens a
-shell: migrate there (copy the data, `docker compose up -d --remove-orphans`, check the site), then `exit`, or
-`exit 1` to stop. The commit is recorded only if that shell exits successfully, you type `yes` at the prompt, every
-service runs a container with the new configuration (Compose's config hash) and `/`, `/shop/` and `/guides/` load;
-otherwise it stops and says so (fix and run it again, or undo the migration and reset the checkout to the last
-deploy). The migration commit's own automatic deploy waits for the lock and then finds the server already at that
-commit.
+them by hand once the migration has proved itself). It checks the new `docker-compose.yml`, writes
+`.migrate-in-progress` (the target commit and that backup's name), fast-forwards the checkout and opens a shell:
+migrate there (copy the data, `docker compose up -d --remove-orphans`, check the site; do not edit tracked files or
+move the checkout, a fix belongs in a new commit), then `exit`, or `exit 1` to stop. The commit is recorded only if
+that shell exits successfully, the checkout is still exactly the commit with no tracked file changed, you type `yes`
+at the prompt, every service runs a container with the new configuration (Compose's config hash) that mounts the
+configured named volumes (by their resolved names) and bind sources at their targets, and `/`, `/shop/` and
+`/guides/` load. Then `.migrate-in-progress` is removed. Otherwise it stops and says so: fix the cause and run
+`tilegather-migrate <commit>` again, which resumes with the first run's backup instead of dumping the half-migrated
+stack. While `.migrate-in-progress` exists, automatic deploys, the nightly backup and rollbacks refuse to run. To
+abandon a migration instead, undo it (restore from its backup if needed), `git reset --hard` the checkout to the last
+deploy and delete `.migrate-in-progress`. The migration commit's own automatic deploy waits for the lock and then
+finds the server already at that commit.
 
 ## Rollback
 

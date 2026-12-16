@@ -112,6 +112,11 @@ if [ -e .restore-in-progress ]; then
   log "Finish it on the server with: tilegather-rollback full"
   exit 1
 fi
+if [ -e .migrate-in-progress ]; then
+  log "ERROR: a manual migration is unfinished ($(sed -n 1p .migrate-in-progress 2>/dev/null || true)); nothing was changed."
+  log "Finish it on the server with tilegather-migrate, or abandon it (docs/deploy.md)"
+  exit 1
+fi
 
 if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
   log "ERROR: tracked files changed on the server; refusing to deploy over them"; git status --short --untracked-files=no; exit 1
@@ -151,7 +156,7 @@ done
 # Each name is refused as a path and as a directory prefix (.restore-in-progress/README would make the marker exist);
 # the tree is read NUL-delimited so Git's filename quoting cannot hide a name.
 RESERVED=$(git ls-tree -r -z --name-only "$NEW" \
-  | { grep -zEx '(\.env|backups|\.deploy\.lock|\.(deployed-commit|deploy-pending|deploy-attempt|rollback-dump|rollback-generation|restore-in-progress)(\.tmp)?|\.compose-check\.[^/]*)(/.*)?' || true; } \
+  | { grep -zEx '(\.env|backups|\.deploy\.lock|\.(deployed-commit|deploy-pending|deploy-attempt|rollback-dump|rollback-generation|restore-in-progress|migrate-in-progress)(\.tmp)?|\.compose-check\.[^/]*)(/.*)?' || true; } \
   | tr '\0' ' ')
 RESERVED=${RESERVED% }
 if [ -n "$RESERVED" ]; then

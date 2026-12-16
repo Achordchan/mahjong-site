@@ -19,3 +19,5 @@ local/
 .restore-in-progress.tmp
 .rollback-generation
 .rollback-generation.tmp
+.migrate-in-progress
+.migrate-in-progress.tmp

@@ -99,6 +99,9 @@ main() {
   port=${port:-38090}
   case "$port" in *[!0-9]*) echo "BIND_PORT in .env is not a port number; nothing was changed" >&2; exit 3 ;; esac
 
+  if [ -e .migrate-in-progress ]; then
+    echo "a manual migration is unfinished (.migrate-in-progress); finish or abandon it first (docs/deploy.md); nothing was changed" >&2; exit 3
+  fi
   local base done_attempt attempt dump phase="" i
   base=$(sed -n 1p .deployed-commit)
   done_attempt=$(sed -n 2p .deployed-commit)

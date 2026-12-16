@@ -18,6 +18,11 @@ if ! flock -w 1800 9; then echo "$(date '+%F %T') backup skipped: a deploy or ro
 if [ -e .restore-in-progress ]; then
   echo "$(date '+%F %T') backup skipped: a full database rollback is unfinished ($(cat .restore-in-progress))" >&2; exit 1
 fi
+# Nor while a manual migration is unfinished (tilegather-migrate): the stack may be half-migrated, and that migration
+# keeps its own backup from before it started.
+if [ -e .migrate-in-progress ]; then
+  echo "$(date '+%F %T') backup skipped: a manual migration is unfinished (.migrate-in-progress)" >&2; exit 1
+fi
 # wpcli_clear: succeeds only when Docker confirms that no WP-CLI container from a deploy (scripts/deploy.sh names
 # them tilegather-deploy-wpcli; one cut off with its deploy can keep writing after the lock is released) remains.
 # A finished or never-started one (exited, dead, created) is removed under the lock; docker rm refuses a container
