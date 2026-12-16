@@ -88,29 +88,39 @@ are bind-mounted, so a pull is enough for PHP/CSS changes; opcache picks them up
 
 ## Rollback
 
-A bad deploy: on the server, `git reset --hard <previous commit>` in `/opt/tilegather`, `docker compose up -d`, and
-`docker compose up -d --force-recreate --no-deps caddy wordpress` if `caddy/` or `php/` changed (single-file mounts
-keep the old file otherwise). The failed deploy prints this command with the right commit. The failed deploy also
-prints the database dump taken before the first attempt of the change (`.rollback-dump` keeps it out of rotation
-until a deploy succeeds; later retries dump a database that may already hold part of the change). Then revert the commit on `main` so the next deploy
-does not bring it back.
+A failed deploy prints the commit it started from (the last successful deploy, line 1 of `.deployed-commit`) and the
+database dump taken before the first attempt of the change (`.rollback-dump` keeps it out of rotation until a
+deploy succeeds; later retries dump a database that may already hold part of the change). There are two ways back.
+Either way, then revert the commit on `main` so the next deploy does not bring it back.
 
-Reverting does not remove content: the importer only creates and updates, so a guide, product or category that a
-failed deploy imported stays published after its files are reverted. The one destructive step is variations: a
-variation removed from `products.json` is deleted for good, and reverting recreates it with a new ID and default
-stock settings. Unpublish unwanted content in WordPress admin, or restore the printed dump to get the previous state
-back exactly (this also undoes orders and edits made since it was taken, so check first), then flush the Redis
-object cache so WordPress stops serving values cached from the failed deploy:
+**Code only.** `git reset --hard <previous commit>` in `/opt/tilegather`, `docker compose up -d`, and
+`docker compose up -d --force-recreate --no-deps caddy wordpress` (single-file mounts keep the old file otherwise);
+the failure output prints this command with the right commit. The pending steps stay, so the next deploy re-imports
+the reverted content and puts back what the failed attempt changed. Reverting does not remove content, though: the
+importer only creates and updates, so a guide, product or category that the failed deploy imported stays published
+(unpublish it in WordPress admin). The one destructive step is variations: a variation removed from `products.json`
+is deleted for good, and reverting recreates it with a new ID and default stock settings.
+
+**Code, database and cache** (gets the previous state back exactly; it also undoes orders and edits made since the
+dump was taken, so check first). Run as root; it holds the deploy lock so no deploy can run meanwhile, refuses to
+start if one is running, and stops at the first failure:
 
 ```
-cd /opt/tilegather && bash -c 'set -euo pipefail; d="$1"; gzip -t "$d"
+cd /opt/tilegather && flock -n .deploy.lock bash -c 'set -euo pipefail
+  base=$(sed -n 1p .deployed-commit); d=$(cat .rollback-dump); gzip -t "$d"
+  git reset --hard "$base"
+  docker compose up -d && docker compose up -d --force-recreate --no-deps caddy wordpress
   gunzip -c "$d" | docker compose exec -T db sh -c '\''MYSQL_PWD="$MARIADB_PASSWORD" exec mariadb -u"$MARIADB_USER" "$MARIADB_DATABASE"'\''
-  docker compose --profile tools run --rm -T wpcli wp cache flush' restore <dump>
+  docker compose --profile tools run --rm -T wpcli wp cache flush
+  rm -f .deploy-pending .rollback-dump .deploy-attempt
+  echo "rolled back to ${base:0:7} with $d"' || echo "ROLLBACK INCOMPLETE: see the error above"
 ```
 
-It checks the archive first, stops at the first failure (pipefail also catches a truncated archive), and flushes
-the cache only after the whole restore succeeded. The rollback is done only when it exits 0 and prints
-`Success: The cache was flushed.`; on any error, stop and investigate before deploying again.
+It checks the archive before touching anything, catches a truncated archive (pipefail), flushes the Redis object
+cache only after the restore succeeded, and clears the failed attempt's state (pending steps, rollback marker,
+attempt id) only once code, containers, database and cache are all back; then the next deploy starts clean from
+the last successful commit. If it prints `ROLLBACK INCOMPLETE`, the state files are kept: fix the cause and run it
+again (or finish by hand) before deploying.
 
 If the kept dump from before a failed change goes missing or is damaged (or `.rollback-dump` itself is emptied), the next deploy stops and says so rather
 than treating a newer dump (which already holds part of the change) as the recovery point. Check the file; to
