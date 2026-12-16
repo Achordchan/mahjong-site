@@ -200,44 +200,58 @@ if ! docker compose --project-directory "$CHECK_DIR" -f "$CHECK_DIR/docker-compo
   rm -rf "$CHECK_PARENT"; log "ERROR: docker-compose.yml at ${NEW:0:7} is invalid with that commit's files; nothing was changed."; exit 1
 fi
 # Compose does not require bind-mount sources to exist (it would create an empty directory in place of a missing
-# file such as php/zz-site.ini), nor that they are of the right kind. For every service, including those behind a
-# profile (wpcli, used by setup and imports), every bind source inside the new commit's directory must exist there,
-# and must still be a file or a directory as the live mount of the same service and target is.
-read -r -d '' BIND_CHECK <<'PY' || true
+# file such as php/zz-site.ini), nor that they are of the right kind, and it happily points a service at another
+# named volume. So, for every service including those behind a profile (wpcli, used by setup and imports), the live
+# directory and the new commit's are both rendered and compared mount by mount (service + container target):
+# - every bind source inside the new commit's directory must exist there, and must still be a file or a directory
+#   as the live mount of the same service and target is;
+# - every named-volume mount of the live stack (the database in /var/lib/mysql, WordPress, Caddy's certificates) must
+#   still be there and resolve to the same Docker volume. Moving data to another volume is a manual migration.
+read -r -d '' MOUNT_CHECK <<'PY' || true
 import json, os, subprocess, sys
 
-def binds(d):
+def mounts(d):
     out = subprocess.run(["docker", "compose", "--project-directory", d, "-f", os.path.join(d, "docker-compose.yml"),
                           "--profile", "tools", "--profile", "*", "config", "--format", "json"],
                          stdout=subprocess.PIPE, check=True).stdout
+    cfg = json.loads(out)
     root = os.path.abspath(d)
-    found = {}
-    for name, svc in (json.loads(out).get("services") or {}).items():
+    top = cfg.get("volumes") or {}
+    binds, vols = {}, {}
+    for name, svc in (cfg.get("services") or {}).items():
         for v in svc.get("volumes") or []:
-            src = os.path.abspath(v.get("source") or "")
-            if v.get("type") == "bind" and (src == root or src.startswith(root + os.sep)):
-                found[(name, v.get("target") or "")] = src
-    return root, found
+            key = (name, v.get("target") or "")
+            if v.get("type") == "bind":
+                src = os.path.abspath(v.get("source") or "")
+                if src == root or src.startswith(root + os.sep):
+                    binds[key] = src
+            elif v.get("type") == "volume" and v.get("source"):
+                vols[key] = (top.get(v["source"]) or {}).get("name") or v["source"]
+    return root, binds, vols
 
 def kind(p):
     return "file" if os.path.isfile(p) else "directory" if os.path.isdir(p) else None
 
-_, live = binds(sys.argv[1])
-root, new = binds(sys.argv[2])
-for (name, target), src in sorted(new.items()):
+_, live_binds, live_vols = mounts(sys.argv[1])
+root, new_binds, new_vols = mounts(sys.argv[2])
+for (name, target), src in sorted(new_binds.items()):
     rel = os.path.relpath(src, root)
     k = kind(src)
+    old = kind(live_binds[(name, target)]) if (name, target) in live_binds else None
     if k is None:
         print(f"{name}: {rel} is missing;")
-    elif (name, target) in live and kind(live[(name, target)]) not in (None, k):
-        print(f"{name}: {rel} is a {k} but the live mount at {target} is a {kind(live[(name, target)])};")
+    elif old not in (None, k):
+        print(f"{name}: {rel} is a {k} but the live mount at {target} is a {old};")
+for (name, target), vol in sorted(live_vols.items()):
+    if new_vols.get((name, target)) != vol:
+        print(f"{name}: {target} would no longer use volume {vol} (new: {new_vols.get((name, target)) or 'none'});")
 PY
-if ! BAD_BINDS=$(python3 -I -c "$BIND_CHECK" "$APP_DIR" "$CHECK_DIR"); then
-  rm -rf "$CHECK_PARENT"; log "ERROR: could not list the bind mounts of ${NEW:0:7}; nothing was changed."; exit 1
+if ! BAD_MOUNTS=$(python3 -I -c "$MOUNT_CHECK" "$APP_DIR" "$CHECK_DIR"); then
+  rm -rf "$CHECK_PARENT"; log "ERROR: could not list the mounts of ${NEW:0:7}; nothing was changed."; exit 1
 fi
-if [ -n "$BAD_BINDS" ]; then
+if [ -n "$BAD_MOUNTS" ]; then
   rm -rf "$CHECK_PARENT"
-  log "ERROR: ${NEW:0:7} has unusable bind-mount sources: $(echo $BAD_BINDS) nothing was changed."; exit 1
+  log "ERROR: ${NEW:0:7} changes mounts the live stack depends on: $(echo $BAD_MOUNTS) nothing was changed."; exit 1
 fi
 # The Compose project name decides which containers and named volumes (the database!) the stack uses. A commit that
 # changed it would start a second, empty stack beside the live one (which could keep answering the health checks),
