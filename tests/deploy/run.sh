@@ -123,6 +123,14 @@ check "code rollback waits for redis" logged "redis-cli PING"
 revert_last
 deploy
 check "the revert deploys" rc_is 0
+retarget() { echo b > content/test-b.conf; mv content/test.conf content/test-a.conf; ln -s test-a.conf content/test.conf; }
+commit "config through a symlink" retarget
+deploy
+check "a config reached through a symlink deploys" rc_is 0
+commit "retarget the symlink" sh -c 'ln -sfn test-b.conf content/test.conf'
+deploy
+check "retargeting the symlink deploys" rc_is 0
+check "and recreates redis" logged "compose up -d --force-recreate --no-deps redis"
 
 echo "== interrupted full restore: stopping needs a typed restore, started never goes back"
 commit "bad content 2" touch_page

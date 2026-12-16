@@ -407,12 +407,21 @@ for name, svc in (cfg.get("services") or {}).items():
     for s in srcs:
         src = os.path.realpath(s) if s else ""
         if src and os.path.isfile(src) and src.startswith(root + os.sep):
-            rel = os.path.relpath(src, root)
-            # One record per line, service and path separated by a tab: a name that cannot be written that way
-            # exactly (control characters, surrounding spaces) is refused rather than silently misread.
-            if any(ord(ch) < 32 or ord(ch) == 127 for ch in name + rel) or rel != rel.strip() or name != name.strip():
-                sys.exit(f"mounted file {rel!r} of {name!r} has a name the deploy cannot track")
-            print(f"{name}\t{rel}")
+            # The file itself, and every symlink on the way to it (the path as written and each symlinked directory
+            # above it): retargeting a symlink to another, unchanged file changes the mounted file too.
+            paths = {os.path.relpath(src, root)}
+            given = os.path.relpath(os.path.abspath(s), root)
+            if not given.startswith(".." + os.sep):
+                parts = given.split(os.sep)
+                for i in range(1, len(parts) + 1):
+                    if os.path.islink(os.path.join(root, *parts[:i])):
+                        paths.add(os.path.join(*parts[:i]))
+            for rel in sorted(paths):
+                # One record per line, service and path separated by a tab: a name that cannot be written that way
+                # exactly (control characters, surrounding spaces) is refused rather than silently misread.
+                if any(ord(ch) < 32 or ord(ch) == 127 for ch in name + rel) or rel != rel.strip() or name != name.strip():
+                    sys.exit(f"mounted file {rel!r} of {name!r} has a name the deploy cannot track")
+                print(f"{name}\t{rel}")
 ' "$CHECK_DIR"); then
   rm -rf "$CHECK_PARENT"; log "ERROR: could not list the file mounts of ${NEW:0:7}; nothing was changed."; exit 1
 fi
