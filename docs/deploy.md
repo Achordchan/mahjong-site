@@ -30,7 +30,8 @@ deploy-only key, and the server runs `/usr/local/sbin/tilegather-deploy` (an ins
 database backup to `backups/db-predeploy-*.sql.gz` (root-only, only the newest 10 are kept), `git merge --ff-only`
 to origin/main (it stops without changing anything if the server's commit is not in main), `docker compose up -d`,
 then only what changed since the last successful deploy (recorded in `.deployed-commit`, so a failed step is
-retried by the next deploy) needs:
+retried by the next deploy; steps a failed deploy did not finish stay listed in `.deploy-pending` and are redone
+even if a later commit reverts the files) needs:
 
 | Changed | Runs |
 | --- | --- |

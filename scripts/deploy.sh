@@ -13,7 +13,7 @@
 #
 # What runs, decided by the files changed between the last successfully deployed commit (kept in
 # .deployed-commit, written only after every step and the health check pass, so a failed import is retried by the
-# next deploy) and the new commit:
+# next deploy) and the new commit, plus whatever a failed deploy left in .deploy-pending:
 #   content/categories|pages|posts|products  -> import-content.php for those sections only
 #   scripts/import-content.php                -> import every section
 #   scripts/setup-wordpress.sh                -> re-run setup (it resets shipping, plugins and store settings to
@@ -80,33 +80,45 @@ done
 # (the nightly scripts/backup.sh keeps its own copies for 14 days).
 ls -1t backups/db-predeploy-*.sql.gz 2>/dev/null | tail -n +$((KEEP_BACKUPS + 1)) | xargs -r rm -f
 
-CHANGED=$(git diff --name-only "$BASE" "$NEW")
+# Work to do = what changed since the last successful deploy, plus anything a failed deploy left pending
+# (.deploy-pending). Keeping the pending list matters when a later commit reverts a partly applied one: the diff
+# from the last good commit is then empty, but the half-applied import or config still has to be redone.
+# Paths are compared with pathspecs, so Git's quoting of unusual file names cannot hide a change.
+changed() { ! git diff --quiet "$BASE" "$NEW" -- "$@"; }
+OPS=()
+[ -s .deploy-pending ] && mapfile -t OPS < .deploy-pending
+if changed caddy/; then OPS+=(recreate:caddy); fi
+if changed php/; then OPS+=(recreate:wordpress); fi
+if [ "$FULL" = yes ] || changed scripts/setup-wordpress.sh; then OPS+=(setup); fi
+for s in categories pages posts products; do
+  if [ "$FULL" = yes ] || changed scripts/import-content.php "content/$s/"; then OPS+=("import:$s"); fi
+done
+if [ ${#OPS[@]} -gt 0 ]; then printf '%s\n' "${OPS[@]}" | sort -u > .deploy-pending.tmp; else : > .deploy-pending.tmp; fi
+mv .deploy-pending.tmp .deploy-pending
+has() { grep -qx "$1" .deploy-pending; }
+log "to apply: $(tr '\n' ' ' < .deploy-pending)"
+
 git merge --ff-only --quiet "$NEW"
 if [ "$(git rev-parse HEAD)" != "$NEW" ]; then log "ERROR: checkout is not at ${NEW:0:7} after the update"; exit 1; fi
 
-changed() { grep -qE "$1" <<<"$CHANGED"; }
 RECREATE=()
-if changed '^caddy/'; then RECREATE+=(caddy); fi
-if changed '^php/'; then RECREATE+=(wordpress); fi
+if has recreate:caddy; then RECREATE+=(caddy); fi
+if has recreate:wordpress; then RECREATE+=(wordpress); fi
 docker compose up -d 2>&1 | tail -n 20
 if [ ${#RECREATE[@]} -gt 0 ]; then
   log "recreating ${RECREATE[*]} (mounted config changed)"
   docker compose up -d --force-recreate --no-deps "${RECREATE[@]}" 2>&1 | tail -n 20
 fi
 
-if [ "$FULL" = yes ] || changed '^scripts/setup-wordpress\.sh$'; then
+if has setup; then
   log "running setup-wordpress.sh"
   docker compose --profile tools run --rm -T wpcli sh /scripts/setup-wordpress.sh 2>&1
 fi
 
 SECTIONS=()
-if [ "$FULL" = yes ] || changed '^scripts/import-content\.php$'; then
-  SECTIONS=(categories pages posts products)
-else
-  for s in categories pages posts products; do
-    if changed "^content/$s/"; then SECTIONS+=("$s"); fi
-  done
-fi
+for s in categories pages posts products; do
+  if has "import:$s"; then SECTIONS+=("$s"); fi
+done
 if [ ${#SECTIONS[@]} -gt 0 ]; then
   log "importing content: ${SECTIONS[*]}"
   docker compose --profile tools run --rm -T wpcli wp eval-file /scripts/import-content.php "${SECTIONS[@]}" 2>&1
@@ -114,18 +126,21 @@ else
   log "no content changes to import"
 fi
 
-i=0; code=000
+# Healthy = curl completed the whole response (exit 0) and the status was 200.
+i=0; ok=no; code=000
 while [ $i -lt 12 ]; do
-  code=$(curl -s --connect-timeout 5 --max-time 20 -o /dev/null -w '%{http_code}' -H 'Host: tilegather.com' -H 'X-Forwarded-Proto: https' "http://127.0.0.1:${BIND_PORT:-38090}/" || true)
-  [ "$code" = 200 ] && break
+  if code=$(curl -s --connect-timeout 5 --max-time 20 -o /dev/null -w '%{http_code}' -H 'Host: tilegather.com' -H 'X-Forwarded-Proto: https' "http://127.0.0.1:${BIND_PORT:-38090}/") \
+     && [ "$code" = 200 ]; then ok=yes; break; fi
   i=$((i + 1)); sleep 5
 done
-if [ "$code" != 200 ]; then
-  ROLLBACK="cd $APP_DIR && git reset --hard $OLD && docker compose up -d"
-  if [ ${#RECREATE[@]} -gt 0 ]; then ROLLBACK="$ROLLBACK && docker compose up -d --force-recreate --no-deps ${RECREATE[*]}"; fi
-  log "ERROR: home page returned $code after deploy. Roll back the code with: $ROLLBACK"
+if [ "$ok" != yes ]; then
+  # Roll back to the last successful deploy (not the checkout's previous commit, which may itself be a failed one),
+  # recreating the containers whose single-file config mounts would otherwise keep the bad file.
+  ROLLBACK="cd $APP_DIR && git reset --hard $BASE && docker compose up -d && docker compose up -d --force-recreate --no-deps caddy wordpress"
+  log "ERROR: home page check failed (last status $code). Roll back the code with: $ROLLBACK"
   log "(database backup from before this deploy: the newest backups/db-predeploy-*.sql.gz)"
   exit 1
 fi
 echo "$NEW" > .deployed-commit.tmp && mv .deployed-commit.tmp .deployed-commit
+rm -f .deploy-pending
 log "deployed $(git log -1 --format='%h %s') (home page 200)"

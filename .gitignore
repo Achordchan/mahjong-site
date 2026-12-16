@@ -8,3 +8,5 @@ local/
 .deploy.lock
 .deployed-commit
 .deployed-commit.tmp
+.deploy-pending
+.deploy-pending.tmp

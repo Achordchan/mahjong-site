@@ -18,6 +18,33 @@ $tg_do = function ($s) use ($tg_sections) { return in_array($s, $tg_sections, tr
 // so a deploy does not pass with content silently left out.
 $GLOBALS['tg_failures'] = 0;
 function tg_warn($msg) { $GLOBALS['tg_failures']++; WP_CLI::warning($msg); }
+// Returns '' when a products.json record has everything the import below reads, else what is wrong.
+function tg_product_problem($d, $dir) {
+    $is_str = function ($v) { return is_string($v) && trim($v) !== ''; };
+    $is_price = function ($v) { return (is_int($v) || is_float($v) || (is_string($v) && is_numeric($v))) && (float) $v > 0; };
+    if (!is_array($d)) return 'not an object';
+    foreach (['sku', 'name', 'slug', 'short_description', 'description_file', 'category', 'image', 'seo_title', 'meta_description'] as $k) {
+        if (!$is_str($d[$k] ?? null)) return "missing $k";
+    }
+    if (!is_file("$dir/{$d['description_file']}")) return "description file {$d['description_file']} not found";
+    if (!isset($d['weight'])) return 'missing weight';
+    if (!is_array($d['dimensions'] ?? null) || count($d['dimensions']) !== 3) return 'dimensions must be [length, width, height]';
+    if (!is_array($d['gallery'] ?? null)) return 'gallery must be a list';
+    if (isset($d['upsells']) && !is_array($d['upsells'])) return 'upsells must be a list';
+    if (empty($d['variations'])) return $is_price($d['price'] ?? null) ? '' : 'missing or invalid price';
+    if (!is_array($d['variations'])) return 'variations must be a list';
+    $names = $d['attributes'] ?? (isset($d['attribute']) ? [$d['attribute']] : null);
+    if (!is_array($names) || !$names) return 'missing attribute(s)';
+    foreach ($d['variations'] as $j => $v) {
+        if (!is_array($v) || !$is_str($v['sku'] ?? null)) return "variation $j: missing sku";
+        if (!$is_price($v['price'] ?? ($d['price'] ?? null))) return "variation {$v['sku']}: missing or invalid price";
+        foreach ($names as $n) {
+            $val = isset($d['attributes']) ? ($v['attrs'][$n] ?? null) : ($v['option'] ?? null);
+            if (!$is_str($val)) return "variation {$v['sku']}: missing value for $n";
+        }
+    }
+    return '';
+}
 // Optional JSON file: missing -> [], present but not a JSON object/array -> counted failure and [].
 function tg_json($file) {
     if (!is_file($file)) return [];
@@ -28,7 +55,7 @@ function tg_json($file) {
 $dir = '/content/categories';
 foreach ($tg_do('categories') ? glob("$dir/*.json") : [] as $file) {
     $d = json_decode(file_get_contents($file), true);
-    if (!is_array($d) || empty($d['slug'])) { tg_warn("skip $file: invalid JSON or no slug"); continue; }
+    if (!is_array($d) || empty($d['slug']) || !is_string($d['name'] ?? null) || trim($d['name']) === '') { tg_warn("skip $file: invalid JSON, no slug or no name"); continue; }
     $parent = 0;
     if (!empty($d['parent'])) {
         $p = get_term_by('slug', $d['parent'], 'product_cat');
@@ -82,6 +109,7 @@ foreach ($tg_do('posts') ? glob('/content/posts/*.json') : [] as $file) {
     $d = json_decode(file_get_contents($file), true);
     $slug = basename($file, '.json');
     $html = "/content/posts/$slug.html";
+    if (is_array($d) && (!is_string($d['title'] ?? null) || trim($d['title']) === '')) { tg_warn("skip post $slug: missing title"); continue; }
     if (!is_array($d) || !is_file($html)) { tg_warn("skip post $slug: invalid JSON or missing $slug.html"); continue; }
     $existing = get_posts(['name' => $slug, 'post_type' => 'post', 'post_status' => 'any', 'numberposts' => 1]);
     $cat_id = 0;
@@ -164,11 +192,13 @@ if ($tg_do('products')) {
     if (!is_file($pfile)) WP_CLI::error("products section requested but $pfile is missing");
     $products = tg_json($pfile);
     if (!array_is_list($products)) { tg_warn("$pfile must be a JSON list of products"); $products = []; }
+    // Validate the whole catalog first; one bad record stops the products section before anything is saved.
+    $bad = 0;
     foreach ($products as $i => $d) {
-        if (!is_array($d) || empty($d['sku']) || empty($d['name']) || empty($d['description_file'])) {
-            tg_warn("$pfile item $i: missing sku, name or description_file"); $products = []; break;
-        }
+        $problem = tg_product_problem($d, '/content/products');
+        if ($problem !== '') { tg_warn("$pfile item $i" . (is_array($d) && isset($d['sku']) ? " ({$d['sku']})" : '') . ": $problem"); $bad++; }
     }
+    if ($bad) $products = [];
 }
 if ($products) {
     foreach ($products as $d) {
