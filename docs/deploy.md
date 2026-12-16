@@ -149,27 +149,36 @@ tilegather-migrate <commit>   # the pushed commit with the new docker-compose.ym
 ```
 
 Mounts are compared with the last successful deploy (line 1 of `.deployed-commit`), so the migration must end by
-recording its commit there; the script does that, and only when every step before it worked. It first takes the
-deploy lock (deploys and backups wait, and it refuses if one is running), then refuses, changing nothing, unless the
-commit is on `main`, directly extends the last successful deploy and changes nothing but `docker-compose.yml`
-(deploy content, theme or setup changes normally first, so none is skipped), and no failed deploy or rollback is
-pending. Still under the lock it backs up the database and uploads as `backups/premigrate-<commit>-<time>-<pid>.sql.gz`
-and `…-uploads.tgz`: names no other run can overwrite, both checked with `gzip -t` and the uploads archive with `tar -tzf`, which the nightly and deploy rotations leave alone (delete
-them by hand once the migration has proved itself). It checks the new `docker-compose.yml`, writes
-`.migrate-in-progress` (the target commit and that backup's name), fast-forwards the checkout and opens a shell:
-migrate there (copy the data, `docker compose up -d --remove-orphans`, check the site; do not edit tracked files or
-move the checkout, a fix belongs in a new commit), then `exit`, or `exit 1` to stop. The commit is recorded only if
-that shell exits successfully, the checkout is still exactly the commit with no tracked file changed, you type `yes`
-at the prompt, every service runs a container with the new configuration (Compose's config hash) that mounts the
-configured named volumes (by their resolved names) and bind sources at their targets, the `wpcli` service (profile
-`tools`, no running container) still binds the checkout's `scripts/` at `/scripts` and `content/` at `/content` with
-nothing mounted beneath them, and has exactly the wordpress service's mounts under `/var/www/html`, shared
-storage only (a named volume with the same subpath, or the same bind source; no anonymous volume or tmpfs), and `/`, `/shop/` and `/guides/` load. Then `.migrate-in-progress` is removed. Otherwise it stops and says so: fix the cause and run
-`tilegather-migrate <commit>` again, which resumes with the first run's backup (verified again) instead of dumping the
-half-migrated stack. While `.migrate-in-progress` exists, automatic deploys, the nightly backup and rollbacks refuse to run. To
-abandon a migration instead, undo it (restore from its backup if needed), `git reset --hard` the checkout to the last
-deploy and delete `.migrate-in-progress`. The migration commit's own automatic deploy waits for the lock and then
-finds the server already at that commit.
+recording its commit there; the script does that, and only when every step before it worked. It first takes the deploy
+lock (deploys and backups wait, and it refuses if one is running), then refuses, changing nothing, unless the commit
+is on `main`, directly extends the last successful deploy and changes nothing but `docker-compose.yml` (deploy
+content, theme or setup changes normally first, so none is skipped), and no failed deploy or rollback is pending.
+
+Next it checks the new `docker-compose.yml`: Compose must accept it, and it may change where data lives but not how
+the stack is wired. Compared with the last deploy across all profiles (the one-off wpcli service included), every bind
+of a checkout path (theme, mu-plugins, PHP and Caddy configuration, wpcli's `/scripts` and `/content`) must stay as it
+is; every named volume or bind (database, WordPress files, Caddy data) must stay a named volume or bind, never an
+anonymous volume or tmpfs; mounts that shared one storage (the WordPress files in wordpress, wpcli and caddy) must
+still share one, by resolved volume name and subpath or real path; and nothing new may be mounted beneath another
+mount.
+
+Then, still under the lock, it backs up the database and uploads as `backups/premigrate-<commit>-<time>-<pid>.sql.gz`
+and `…-uploads.tgz`: names no other run can overwrite, both checked with `gzip -t` and the uploads archive with `tar
+-tzf`, and left alone by the nightly and deploy rotations (delete them by hand once the migration has proved itself).
+It writes `.migrate-in-progress` (the target commit and that backup's name), fast-forwards the checkout and opens a
+shell: migrate there (copy the data, `docker compose up -d --remove-orphans`, check the site; do not edit tracked
+files or move the checkout, a fix belongs in a new commit), then `exit`, or `exit 1` to stop.
+
+The commit is recorded only if that shell exits successfully, the checkout is still exactly the commit with no tracked
+file changed, the configuration still passes the check above, you type `yes` at the prompt, every service runs a
+container with the new configuration (Compose's config hash) that mounts the configured named volumes (by their
+resolved names) and bind sources at their targets, and `/`, `/shop/` and `/guides/` load. Then `.migrate-in-progress`
+is removed. Otherwise it stops and says so: fix the cause and run `tilegather-migrate <commit>` again, which resumes
+with the first run's backup (verified again) instead of dumping the half-migrated stack. While `.migrate-in-progress`
+exists, automatic deploys, the nightly backup and rollbacks refuse to run. To abandon a migration instead, undo it
+(restore from its backup if needed), `git reset --hard` the checkout to the last deploy and delete
+`.migrate-in-progress`. The migration commit's own automatic deploy waits for the lock and then finds the server
+already at that commit.
 
 ## Rollback
 

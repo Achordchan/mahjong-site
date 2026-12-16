@@ -7,10 +7,10 @@
 # The commit must directly extend the last successful deploy and change nothing but docker-compose.yml: content,
 # theme or setup changes go through a normal deploy first, so none is skipped. Steps, each stopping the script
 # (and so the record) when it fails: take the deploy lock (deploys and backups wait); check that no failed deploy
-# or rollback is pending; back up the database and uploads under names of their own; check the new Compose file;
-# write .migrate-in-progress (the target commit and that backup; deploys, backups and rollbacks refuse while it
+# or rollback is pending; check the new Compose file (valid, and changing where data lives, not how the stack is
+# wired: see stack_check); back up the database and uploads under names of their own; write .migrate-in-progress (the target commit and that backup; deploys, backups and rollbacks refuse while it
 # exists) and fast-forward the checkout; open a shell for the migration itself, which must exit successfully; check
-# that the checkout is still exactly the commit; ask for an explicit confirmation; check that every service runs the
+# that the checkout is still exactly the commit and passes stack_check; ask for an explicit confirmation; check that every service runs the
 # new configuration with the configured volumes and bind mounts, and that /, /shop/ and /guides/ load; only then
 # record the commit in .deployed-commit and remove .migrate-in-progress.
 #
@@ -34,6 +34,88 @@ backup_ok() {
     && tar -tzf "backups/$1-uploads.tgz" >/dev/null 2>&1
 }
 trap 'rm -f "${TMPFILES[@]}"' EXIT
+
+# What a migration may change is where data lives, not how the stack is wired. The new configuration (all profiles,
+# so the one-off wpcli service is included though it runs no container) is compared with the last successful deploy:
+# - every bind of a checkout path (theme, mu-plugins, PHP and Caddy configuration, wpcli's /scripts and /content) is
+#   still there, same service, target and source: deploys change those files and rely on them reaching containers;
+# - every target that was persistent storage (a named volume or a bind: database, WordPress files, Caddy data) still
+#   is, never an anonymous volume or tmpfs, which a later down/up or recreate would replace with an empty one;
+# - mounts that shared one storage (the WordPress files volume in wordpress, wpcli and caddy, the theme…) still share
+#   one, with named volumes compared by resolved name and subpath and binds by real path (read-only modes may differ);
+# - nothing new is mounted beneath another mount (a volume at /content/posts or wp-content/plugins, a tmpfs, a config
+#   or secret), which would hide what deploys write or what the services share.
+STACK_CHECK='
+import json, os, sys
+old_cfg, new_cfg = (json.load(open(p)) for p in sys.argv[1:3]); app = os.path.realpath(sys.argv[3])
+def entries(cfg):
+    """Every mount of every service as {service: {target: identity}}: named volumes by resolved name and normalized
+    subpath, binds by real path, configs and secrets by source; anonymous volumes and tmpfs are private storage."""
+    volumes = cfg.get("volumes") or {}; result = {}
+    for name, svc in (cfg.get("services") or {}).items():
+        out = {}
+        for v in svc.get("volumes") or []:
+            kind, src = v.get("type"), v.get("source")
+            if kind == "volume" and src:
+                sub = os.path.normpath("/" + ((v.get("volume") or {}).get("subpath") or "")).lstrip("/")
+                ident = ("volume", (volumes.get(src) or {}).get("name") or src, sub)
+            elif kind == "bind" and src:
+                ident = ("bind", os.path.realpath(src))
+            else:
+                ident = ("private", kind)
+            out[v.get("target")] = ident
+        tmpfs = svc.get("tmpfs") or []
+        for t in ([tmpfs] if isinstance(tmpfs, str) else tmpfs):
+            out[t.split(":")[0]] = ("private", "tmpfs")
+        for c in svc.get("configs") or []:
+            out[c.get("target") or "/" + str(c.get("source"))] = ("config", c.get("source"))
+        for s in svc.get("secrets") or []:
+            t = str(s.get("target") or s.get("source"))
+            out[t if t.startswith("/") else "/run/secrets/" + t] = ("secret", s.get("source"))
+        result[name] = {os.path.normpath(t): i for t, i in out.items() if t}
+    return result
+old, new = entries(old_cfg), entries(new_cfg)
+in_checkout = lambda i: i[0] == "bind" and (i[1] == app or i[1].startswith(app + "/"))
+persistent = lambda i: i is not None and i[0] in ("volume", "bind")
+bad = []
+for svc, mounts in old.items():
+    now = new.get(svc, {})
+    for t, i in mounts.items():
+        if in_checkout(i) and now.get(t) != i:
+            bad.append("%s %s is no longer ./%s of the checkout" % (svc, t, os.path.relpath(i[1], app)))
+        elif persistent(i) and not persistent(now.get(t)):
+            bad.append("%s %s is no longer a named volume or bind" % (svc, t))
+shared = {}
+for svc, mounts in old.items():
+    for t, i in mounts.items():
+        if persistent(i):
+            shared.setdefault(i, []).append((svc, t))
+for places in shared.values():
+    if len(places) > 1 and len({new.get(s, {}).get(t) for s, t in places}) > 1:
+        bad.append("%s no longer share one storage" % ", ".join("%s %s" % p for p in sorted(places)))
+for svc, mounts in new.items():
+    for t, i in mounts.items():
+        if old.get(svc, {}).get(t) != i and any(t.startswith(p.rstrip("/") + "/") for p in mounts if p != t):
+            bad.append("%s %s is a new mount beneath another mount" % (svc, t))
+if bad:
+    print("; ".join(sorted(set(bad)))); sys.exit(1)
+'
+# stack_check <compose file>: prints what the configuration in that file breaks, and fails, if anything. Run in
+# $(...), so it removes its own temporary files.
+stack_check() {
+  local new old yml rc=0
+  new=$(mktemp); old=$(mktemp); yml=$(mktemp "$APP_DIR/.compose-check.XXXXXX.yml")
+  if ! docker compose --project-directory "$APP_DIR" -f "$1" --profile '*' config --format json > "$new"; then
+    echo "docker compose config failed"; rc=1
+  elif ! git show "$BASE:docker-compose.yml" > "$yml" \
+    || ! docker compose --project-directory "$APP_DIR" -f "$yml" --profile '*' config --format json > "$old"; then
+    echo "cannot read the configuration of the last deploy ${BASE:0:7}"; rc=1
+  else
+    python3 -I -c "$STACK_CHECK" "$old" "$new" "$APP_DIR" || rc=1
+  fi
+  rm -f "$new" "$old" "$yml"
+  return $rc
+}
 
 cd "$APP_DIR"
 exec 9>"$APP_DIR/.deploy.lock"
@@ -77,6 +159,14 @@ CHANGED=$(git diff --name-only "$BASE" "$M")
 [ "$CHANGED" = docker-compose.yml ] \
   || stop "${M:0:7} must change only docker-compose.yml since ${BASE:0:7} (it changes: $(echo $CHANGED)); deploy the rest first"
 
+# The new docker-compose.yml must be valid with this directory's files and .env, and change only where data lives,
+# before anything else happens.
+CHECK=$(mktemp "$APP_DIR/.compose-check.XXXXXX.yml"); TMPFILES+=("$CHECK")
+git show "$M:docker-compose.yml" > "$CHECK" && docker compose --project-directory "$APP_DIR" -f "$CHECK" config -q \
+  || stop "docker-compose.yml at ${M:0:7} is invalid; this run changed nothing"
+miss=$(stack_check "$CHECK") \
+  || stop "docker-compose.yml at ${M:0:7} rewires the stack, which no migration may do: ${miss:-see above}; this run changed nothing"
+
 if [ -z "$RESUME" ]; then
   # Backup under the lock, with names of its own (commit, second and process id), published with ln, which never
   # replaces an existing file: no run, even within the same second, can overwrite another run's files, and the
@@ -97,11 +187,6 @@ if [ -z "$RESUME" ]; then
   echo "backup: backups/$ID.sql.gz and backups/$ID-uploads.tgz"
 fi
 
-# The new docker-compose.yml must be valid with this directory's files and .env before the checkout moves.
-CHECK=$(mktemp "$APP_DIR/.compose-check.XXXXXX.yml"); TMPFILES+=("$CHECK")
-git show "$M:docker-compose.yml" > "$CHECK" && docker compose --project-directory "$APP_DIR" -f "$CHECK" config -q \
-  || stop "docker-compose.yml at ${M:0:7} is invalid; nothing was changed"
-
 if [ -z "$RESUME" ]; then
   printf '%s\n%s\n' "$M" "$ID" > .migrate-in-progress.tmp
   mv .migrate-in-progress.tmp .migrate-in-progress
@@ -116,6 +201,8 @@ bash -i || stop "the migration shell exited with an error: not recorded. Run $0 
 [ "$(git rev-parse HEAD)" = "$M" ] || stop "the checkout moved to $(git rev-parse --short HEAD) during the migration: not recorded. Return it to ${M:0:7} and run $0 $M again"
 STATUS=$(git status --porcelain --untracked-files=no) || stop "git status failed: not recorded"
 [ -z "$STATUS" ] || stop "tracked files changed during the migration ($(echo $STATUS)): not recorded. Undo the changes (the fix belongs in a new commit) and run $0 $M again"
+
+miss=$(stack_check "$APP_DIR/docker-compose.yml") || stop "the configuration rewires the stack: ${miss:-see above}: not recorded"
 
 read -r -p "Is the data migrated and checked on the new configuration? Type yes to record ${M:0:7}: " answer \
   || answer=""
@@ -150,70 +237,6 @@ for v in cfg["services"][svc].get("volumes") or []:
 if missing:
     print("; ".join(missing)); sys.exit(1)
 '
-# The one-off WP-CLI service (profile tools) runs no container to inspect, but deploys run their imports in it:
-# it must still bind the checkout's scripts/ at /scripts and content/ at /content with nothing mounted beneath them
-# (volume, bind, tmpfs, config or secret). Under /var/www/html (the WordPress files volume, theme, mu-plugins) it
-# must have exactly the wordpress service's mounts, named volume with subpath or bind source alike, none of them
-# anonymous or tmpfs (private to each container); any other target the two share must match too.
-TOOLS=$(mktemp); TMPFILES+=("$TOOLS")
-docker compose --profile tools config --format json > "$TOOLS" || stop "docker compose --profile tools config failed: not recorded"
-WPCLI_CHECK='
-import json, os, sys
-cfg = json.load(open(sys.argv[1])); app = os.path.realpath(sys.argv[2])
-svcs = cfg.get("services") or {}; volumes = cfg.get("volumes") or {}
-def entries(name):
-    """Every mount of a service as target -> identity: named volumes by resolved name and normalized subpath,
-    binds by real path; anonymous volumes and tmpfs are private storage of each container."""
-    svc = svcs.get(name) or {}; out = {}
-    for v in svc.get("volumes") or []:
-        kind, src = v.get("type"), v.get("source")
-        if kind == "volume" and src:
-            sub = os.path.normpath("/" + ((v.get("volume") or {}).get("subpath") or "")).lstrip("/")
-            ident = ("volume", (volumes.get(src) or {}).get("name") or src, sub)
-        elif kind == "bind" and src:
-            ident = ("bind", os.path.realpath(src))
-        else:
-            ident = ("private", kind)
-        out[v.get("target")] = ident
-    tmpfs = svc.get("tmpfs") or []
-    for t in ([tmpfs] if isinstance(tmpfs, str) else tmpfs):
-        out[t.split(":")[0]] = ("private", "tmpfs")
-    for c in svc.get("configs") or []:
-        out[c.get("target") or "/" + str(c.get("source"))] = ("config", c.get("source"))
-    for s in svc.get("secrets") or []:
-        t = str(s.get("target") or s.get("source"))
-        out[t if t.startswith("/") else "/run/secrets/" + t] = ("secret", s.get("source"))
-    return {os.path.normpath(t): i for t, i in out.items() if t}
-def under(t, root):
-    return t == root or t.startswith(root + "/")
-if "wpcli" not in svcs:
-    print("no wpcli service"); sys.exit(1)
-cli, wp = entries("wpcli"), entries("wordpress")
-bad = []
-for target, sub in (("/scripts", "scripts"), ("/content", "content")):
-    if cli.get(target) != ("bind", os.path.join(app, sub)):
-        bad.append("%s is not %s/ of the checkout" % (target, sub))
-    bad += ["%s is mounted beneath %s" % (t, target) for t in cli if t.startswith(target + "/")]
-# The WordPress installation: wpcli must see exactly what the storefront sees, mount for mount, and it must be
-# storage the two containers share (a named volume or a bind), not storage private to each container.
-root = "/var/www/html"
-wp_tree = {t: i for t, i in wp.items() if under(t, root)}
-cli_tree = {t: i for t, i in cli.items() if under(t, root)}
-if wp_tree.get(root, ("private",))[0] not in ("volume", "bind"):
-    bad.append("%s of the wordpress service is not a named volume or bind" % root)
-bad += ["%s is %s, which the two services cannot share" % (t, i[1]) for t, i in wp_tree.items() if i[0] == "private"]
-for t in sorted(set(wp_tree) | set(cli_tree)):
-    if wp_tree.get(t) != cli_tree.get(t):
-        bad.append("%s is not mounted as in the wordpress service" % t)
-for t, i in cli.items():
-    if t in wp and not under(t, root) and i != wp[t]:
-        bad.append("%s is not mounted as in the wordpress service" % t)
-if bad:
-    print("; ".join(sorted(set(bad)))); sys.exit(1)
-'
-miss=$(python3 -I -c "$WPCLI_CHECK" "$TOOLS" "$APP_DIR") \
-  || stop "the wpcli service (profile tools) is wrong: ${miss:-see docker compose --profile tools config}: not recorded"
-
 while read -r svc; do
   [ -n "$svc" ] || continue
   want=$(docker compose config --hash "$svc" | awk -v s="$svc" '$1 == s { print $2 }') || want=""
