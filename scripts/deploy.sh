@@ -177,7 +177,7 @@ on_exit() {
   local rc=$?
   [ "$rc" = 0 ] && return 0
   log "ERROR: deploy failed (exit $rc). Pending steps stay in .deploy-pending and are retried by the next deploy."
-  log "Roll back the code with: cd $APP_DIR && git reset --hard $BASE && docker compose up -d && docker compose up -d --force-recreate --no-deps caddy wordpress"
+  log "Roll back to ${BASE:0:7} with: bash $APP_DIR/scripts/rollback.sh code   (or full, to restore the database too)"
   log "Database from before this change (kept until a deploy succeeds): $APP_DIR/$ROLLBACK_DUMP"
   log "Reverting the commit does not unpublish content it imported; see Rollback in docs/deploy.md."
   exit "$rc"
