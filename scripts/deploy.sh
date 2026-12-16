@@ -41,8 +41,16 @@ WANT=""; [[ $REQ =~ ^deploy\ ([0-9a-f]{7,40}) ]] && WANT=${BASH_REMATCH[1]}
 
 cd "$APP_DIR"
 exec 9>"$APP_DIR/.deploy.lock"
-# Waits for a running deploy, rollback or nightly backup (all share this lock) instead of failing the push.
+# Waits for a running deploy, rollback or nightly backup (all share this lock) instead of failing the push. A
+# rollback changes .rollback-generation before it changes anything; if that happened while this deploy waited, the
+# operator has just taken the site back from the commit this run would deploy, so it stops (a person decides).
+GEN_BEFORE=$(cat .rollback-generation 2>/dev/null || true)
 if ! flock -w 900 9; then echo "another deploy, rollback or backup still holds the lock after 15 min"; exit 75; fi
+if [ "$(cat .rollback-generation 2>/dev/null || true)" != "$GEN_BEFORE" ]; then
+  echo "ERROR: a rollback ran while this deploy was waiting; nothing was changed. Revert the failed commit on main"
+  echo "(that push deploys), or re-run this workflow once the cause is fixed."
+  exit 1
+fi
 . ./.env
 log() { echo "[$(date -u +%H:%M:%S)] $*"; }
 if [ -e .restore-in-progress ]; then
@@ -235,8 +243,9 @@ fi
 # own Redis container directly, also after a failed step (which may have saved part of its changes), so visitors
 # never get cached data that no longer matches the database. The deploy only succeeds if this worked.
 if [ "$DB_CHANGED" = yes ]; then
-  flushed=$(docker compose exec -T redis redis-cli FLUSHALL 2>&1) || true
-  if [ "$flushed" != OK ]; then log "ERROR: Redis flush failed: $flushed"; exit 1; fi
+  # Only Redis's reply is compared (Compose warnings stay on stderr, in the log); the command must also succeed.
+  frc=0; flushed=$(docker compose exec -T redis redis-cli FLUSHALL) || frc=$?
+  if [ "$frc" != 0 ] || [ "$flushed" != OK ]; then log "ERROR: Redis flush failed (exit $frc): $flushed"; exit 1; fi
   log "object cache flushed"
 fi
 if [ "$rc" != 0 ]; then exit "$rc"; fi

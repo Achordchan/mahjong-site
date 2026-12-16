@@ -56,6 +56,10 @@ main() {
     fi
   fi
   git cat-file -e "$base^{commit}"
+  # A new generation before anything changes: a deploy that queued for the lock before or during this rollback sees
+  # it changed and stops instead of re-applying the commit being rolled back.
+  echo "$(date +%Y%m%d%H%M%S)-$$-$RANDOM" > .rollback-generation.tmp
+  mv .rollback-generation.tmp .rollback-generation
 
   if [ "$mode" = code ]; then
     git reset --hard "$base"

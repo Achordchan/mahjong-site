@@ -79,11 +79,15 @@ echo "restrict,command=\"/usr/local/sbin/tilegather-deploy\" $(cat /root/.ssh/ti
 # DEPLOY_KNOWN_HOSTS, read from the server's own host key (not from a network scan):
 echo "<server-ip> $(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)"          # SSH on port 22
 echo "[<server-ip>]:<port> $(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)" # any other port
-# Nightly backup from the installed copy (replaces any older cron line that ran scripts/backup.sh in the checkout):
-# root's crontab also holds the other services' jobs: save it first and only write it back if that worked.
+# Nightly backup from the installed copy. The log directory must exist before cron can open the log.
+install -d -m 700 -o root -g root /opt/tilegather/backups
+# root's crontab also holds the other services' jobs: save it first, only write it back if that worked, and remove
+# only Tilegather's own lines (the old one that ran scripts/backup.sh in /opt/tilegather, and any earlier
+# tilegather-backup line, so re-running this leaves exactly one).
 crontab -l > /root/crontab.bak-$(date +%Y%m%d) \
-  && { grep -v 'scripts/backup.sh' /root/crontab.bak-$(date +%Y%m%d); echo '30 3 * * * /usr/local/sbin/tilegather-backup >> /opt/tilegather/backups/backup.log 2>&1'; } | crontab - \
-  && crontab -l | grep tilegather-backup
+  && { grep -v -e 'tilegather-backup' -e '/opt/tilegather.*scripts/backup\.sh' /root/crontab.bak-$(date +%Y%m%d)
+       echo '30 3 * * * /usr/local/sbin/tilegather-backup >> /opt/tilegather/backups/backup.log 2>&1'; } | crontab - \
+  && crontab -l | grep -c tilegather-backup   # prints 1
 ```
 
 Then in GitHub: Settings > Environments > New environment `production`, set "Deployment branches and tags" to
@@ -127,7 +131,8 @@ without it), as root:
   starts clean.
 
 Both hold the deploy lock for the whole run (they refuse to start while a deploy or the nightly backup runs, and no
-deploy or backup can start until they finish) and stop at the first failure with `ROLLBACK INCOMPLETE`, keeping their state: fix the cause and run
+deploy or backup can start until they finish; a deploy that was already waiting for the lock stops without changing
+anything once a rollback has run, so it cannot re-apply the commit just rolled back) and stop at the first failure with `ROLLBACK INCOMPLETE`, keeping their state: fix the cause and run
 the same command again. They refuse when there is no failed attempt, including when the last deploy succeeded and
 only its clean-up was interrupted, and `code` refuses while a `full` rollback is unfinished. If
 `.restore-in-progress` holds anything but `started` or `restored`, both refuse: check the database and site by hand. Afterwards revert the

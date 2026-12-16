@@ -17,3 +17,5 @@ local/
 .deploy-attempt.tmp
 .restore-in-progress
 .restore-in-progress.tmp
+.rollback-generation
+.rollback-generation.tmp
