@@ -220,9 +220,11 @@ fi
 #   Caddy configuration…) must still be there, from the same path of the checkout (the deploy and the importer rely
 #   on that layout), and every bind source inside the new commit's directory must exist there and must still be a
 #   file or a directory as the live mount of the same service and target is;
-# - no new mount of any kind may be added beneath a live mount of the same service (it would hide files);
+# - no new mount of any kind (volume, tmpfs, config or secret file) may be added beneath a live mount of the same
+#   service (it would hide files);
 # - every named-volume mount of the live stack (the database in /var/lib/mysql, WordPress, Caddy's certificates) must
-#   still be there and resolve to the same Docker volume. Moving data to another volume is a manual migration.
+#   still be there and resolve to the same Docker volume and the same subpath in it. Moving data to another volume
+#   is a manual migration.
 read -r -d '' MOUNT_CHECK <<'PY' || true
 import json, os, subprocess, sys
 
@@ -237,6 +239,12 @@ def mounts(d):
     for name, svc in (cfg.get("services") or {}).items():
         for t in svc.get("tmpfs") or []:
             every.add((name, t.split(":")[0].rstrip("/") or "/"))
+        # configs and secrets are mounted as files too (default targets /<name> and /run/secrets/<name>).
+        for kind_, base in (("configs", "/"), ("secrets", "/run/secrets/")):
+            for c in svc.get(kind_) or []:
+                c = c if isinstance(c, dict) else {"source": c}
+                t = c.get("target") or c.get("source") or ""
+                every.add((name, os.path.normpath(t if t.startswith("/") else base + t)))
         for v in svc.get("volumes") or []:
             key = (name, v.get("target") or "")
             every.add((name, (v.get("target") or "").rstrip("/") or "/"))
@@ -245,7 +253,8 @@ def mounts(d):
                 if src == root or src.startswith(root + os.sep):
                     binds[key] = src
             elif v.get("type") == "volume" and v.get("source"):
-                vols[key] = (top.get(v["source"]) or {}).get("name") or v["source"]
+                sub = os.path.normpath("/" + ((v.get("volume") or {}).get("subpath") or "")).lstrip("/")
+                vols[key] = ((top.get(v["source"]) or {}).get("name") or v["source"]) + (":" + sub if sub else "")
     return root, binds, vols, every
 
 def kind(p):
