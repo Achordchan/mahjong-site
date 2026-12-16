@@ -47,7 +47,8 @@ trap 'rm -f "${TMPFILES[@]}"' EXIT
 # - mounts that shared one storage (the WordPress files volume in wordpress, wpcli and caddy, the theme…) still share
 #   one, with named volumes compared by resolved name and subpath and binds by real path (read-only modes may differ);
 # - storage that was separate stays separate: a mount that moves goes to a volume the last deploy did not use, and
-#   never to the same volume as a mount whose storage was another;
+#   never to the same volume as a mount whose storage was another volume or bind, nor to the same volume and subpath as
+#   a mount whose storage was another subpath;
 # - nothing new is mounted beneath another mount (a volume at /content/posts or wp-content/plugins, a tmpfs, a config
 #   or secret), which would hide what deploys write or what the services share.
 STACK_CHECK='
@@ -111,9 +112,11 @@ for svc, mounts in old.items():
         if n[1] in old_names:
             bad.append("%s %s moves to volume %s, which the last deploy already uses; data moves to a new volume" % (svc, t, n[1]))
         moved.setdefault(n[1], set()).add(i[1] if i[0] == "volume" else i)
-for name, sources in moved.items():
+        moved.setdefault(n, set()).add(i)
+for dest, sources in moved.items():
     if len(sources) > 1:
-        bad.append("volume %s would receive the data of %d separate storages" % (name, len(sources)))
+        where = "volume %s" % dest if isinstance(dest, str) else "volume %s at subpath /%s" % dest[1:]
+        bad.append("%s would receive the data of %d separate storages" % (where, len(sources)))
 for svc, mounts in new.items():
     for t, i in mounts.items():
         if old.get(svc, {}).get(t) != i and any(t.startswith(p.rstrip("/") + "/") for p in mounts if p != t):
@@ -214,7 +217,8 @@ this_site() { [ -n "$2" ] && [ "$(realpath -m "$2")" = "$(realpath "$APP_DIR")" 
 # and mounts is this site's alone, on a server shared with other applications:
 # - every container of the last deploy's and of the new Compose project belongs to this checkout (stopping them, or
 #   up --remove-orphans, then never touches another application);
-# - every volume it names that exists is used by no container outside this checkout, whatever its labels;
+# - every volume it or the last deploy names that exists is used by no container outside this checkout, whatever its
+#   labels;
 # - a volume of the last deploy belongs to the old or new project; any other volume is a destination of this
 #   migration, which this script creates itself with the label tilegather.migration=<backup id>: before that, such a
 #   volume may exist only with this migration's label (a retry), and after the shell it must exist with it.
@@ -232,8 +236,11 @@ owned_check() {
     done <<< "$rows"
   done
   names=$(docker volume ls -q) || { echo "cannot list Docker volumes"; return 1; }
-  vols=$(render "$1" | python3 -I -c "$VOLUMES_OF") || { echo "cannot list the volumes of the configuration"; return 1; }
-  while read -r key vol; do
+  vols=$(render "$1" | python3 -I -c "$VOLUMES_OF" | cut -d' ' -f2) \
+    || { echo "cannot list the volumes of the configuration"; return 1; }
+  # The last deploy's volumes too, even those the new configuration drops: the copy reads from them.
+  vols=$(printf '%s\n%s\n' "$vols" "$OLD_VOLUMES" | sort -u)
+  while read -r vol; do
     [ -n "$vol" ] || continue
     if ! grep -Fxq -- "$vol" <<< "$names"; then
       grep -Fxq -- "$vol" <<< "$OLD_VOLUMES" || [ "$2" = before ] || { echo "volume $vol was not created"; return 1; }
@@ -274,12 +281,14 @@ git merge-base --is-ancestor "$M" FETCH_HEAD || stop "${M:0:7} is not on origin/
   || stop "a failed deploy or a rollback is unfinished; finish it first (docs/deploy.md, Rollback)"
 STATUS=$(git status --porcelain --untracked-files=no) || stop "git status failed; nothing was changed"
 [ -z "$STATUS" ] || stop "tracked files changed on the server"
-# .migrate-in-progress: line 1 the full target commit, line 2 the id of the backup pair taken before anything changed.
-# It is written only once both backup files exist and the Compose file passed, right before the checkout moves.
-RESUME=""; PHASE=""; ID=""
+# .migrate-in-progress: line 1 the full target commit, line 2 the id of the backup pair taken before anything changed,
+# line 3 the digest of the configuration checked (see DIGEST), line 4 "public" once the cutover has begun. It is
+# written only once both backup files exist and the Compose file passed, before anything is stopped.
+RESUME=""; PHASE=""; ID=""; RD=""
 if [ -e .migrate-in-progress ]; then
   [ -f .migrate-in-progress ] || stop ".migrate-in-progress is not a file; check it by hand"
-  RM=$(sed -n 1p .migrate-in-progress); ID=$(sed -n 2p .migrate-in-progress); PHASE=$(sed -n 3p .migrate-in-progress)
+  RM=$(sed -n 1p .migrate-in-progress); ID=$(sed -n 2p .migrate-in-progress); RD=$(sed -n 3p .migrate-in-progress)
+  PHASE=$(sed -n 4p .migrate-in-progress)
   [ "$RM" = "$M" ] || stop "a migration to ${RM:0:7} is unfinished; finish it with $0 $RM, or abandon it (docs/deploy.md)"
   # A run cut off between recording the commit and removing the marker: the migration is done, only the marker is left.
   if [ "$BASE" = "$M" ] && [ "$HEAD" = "$M" ]; then
@@ -330,6 +339,12 @@ OLD_VOLUMES=$(render "$OLD_YML" | python3 -I -c "$VOLUMES_OF" | cut -d' ' -f2) \
 # the same after the shell: a change to .env during the copy cannot rename the project or the volumes behind the checks.
 RENDER=$(mktemp); TMPFILES+=("$RENDER")
 render "$CHECK" > "$RENDER" || stop "docker compose config failed; this run changed nothing"
+# Its digest, with the last deploy's rendering, is recorded in .migrate-in-progress by the first run: every retry must
+# find exactly that configuration, so .env cannot change what the migration was checked and confirmed with.
+DIGEST=$({ render "$OLD_YML" && cat "$RENDER"; } | sha256sum | cut -d' ' -f1) && [ ${#DIGEST} = 64 ] \
+  || stop "docker compose config failed; this run changed nothing"
+[ -z "$RESUME" ] || [ "$RD" = "$DIGEST" ] \
+  || stop "the configuration no longer renders as when this migration started (.env changed?); restore it and run $0 $M again"
 miss=$(owned_check "$CHECK" before) || stop "${miss:-ownership check failed}: this run changed nothing"
 NEW_PROJECT=$(project_of "$CHECK") || stop "cannot resolve the Compose project name; this run changed nothing"
 
@@ -356,7 +371,7 @@ fi
 # The marker goes down before anything is stopped, so a run cut off from here on (a failed stop, a closed terminal)
 # is always resumed with this backup instead of a dump of a stopped or half-migrated stack.
 if [ -z "$RESUME" ]; then
-  printf '%s\n%s\n' "$M" "$ID" > .migrate-in-progress.tmp
+  printf '%s\n%s\n%s\n' "$M" "$ID" "$DIGEST" > .migrate-in-progress.tmp
   mv .migrate-in-progress.tmp .migrate-in-progress
 fi
 if [ "$PHASE" != public ]; then
@@ -370,9 +385,10 @@ if [ "$PHASE" != public ]; then
       docker volume create --label "tilegather.migration=$ID" --label "com.docker.compose.project=$NEW_PROJECT" \
         --label "com.docker.compose.volume=$key" "$vol" >/dev/null \
         || stop "could not create volume $vol; check docker volume ls and run $0 $M again"
-    elif [ "$(docker volume inspect -f '{{index .Labels "tilegather.migration"}}' "$vol")" != "$ID" ]; then
-      stop "volume $vol appeared and was not created by this migration; check it by hand, then run $0 $M again"
     fi
+    # docker volume create also succeeds on a volume someone else created meanwhile: the label decides.
+    [ "$(docker volume inspect -f '{{index .Labels "tilegather.migration"}}' "$vol")" = "$ID" ] \
+      || stop "volume $vol was not created by this migration; check it by hand, then run $0 $M again"
     CREATED+=" $vol"
   done <<< "$(python3 -I -c "$VOLUMES_OF" < "$RENDER")"
   # A write-free cutover: the lock keeps deploys and backups out, but customers, administrators and WP-Cron write to
@@ -410,6 +426,7 @@ miss=$(stack_check "$APP_DIR/docker-compose.yml") || stop "the configuration rew
 # what it runs as must still be this site's alone, with every new volume the one this migration created.
 AFTER=$(mktemp); TMPFILES+=("$AFTER")
 render "$APP_DIR/docker-compose.yml" > "$AFTER" && cmp -s "$RENDER" "$AFTER" \
+  && [ "$({ render "$OLD_YML" && cat "$AFTER"; } | sha256sum | cut -d' ' -f1)" = "$DIGEST" ] \
   || stop "the configuration no longer renders as it did before the shell (.env changed?): not recorded. Restore it and run $0 $M again"
 miss=$(owned_check "$APP_DIR/docker-compose.yml" after) || stop "${miss:-ownership check failed}: not recorded"
 
@@ -498,7 +515,7 @@ fi
 # From here the site is public and the new database is live: a stop after this point means fixing forward, and a
 # fallback must reconcile what the new database accepted (docs/deploy.md).
 unset BIND_PORT
-printf '%s\n%s\npublic\n' "$M" "$ID" > .migrate-in-progress.tmp && mv .migrate-in-progress.tmp .migrate-in-progress \
+printf '%s\n%s\n%s\npublic\n' "$M" "$ID" "$DIGEST" > .migrate-in-progress.tmp && mv .migrate-in-progress.tmp .migrate-in-progress \
   || stop "could not record the cutover in .migrate-in-progress: not opened, not recorded; the site is down"
 docker compose up -d --remove-orphans || stop "could not open the new configuration on port $PORT: not recorded. It may be live; fix forward"
 verify_running
