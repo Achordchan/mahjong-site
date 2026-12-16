@@ -204,8 +204,9 @@ fi
 # named volume. So, for every service including those behind a profile (wpcli, used by setup and imports), the live
 # directory and the new commit's are both rendered and compared mount by mount (service + container target):
 # - every bind mount of the live stack (wpcli's /scripts and /content, the PHP and Caddy configuration…) must still
-#   be there, and every bind source inside the new commit's directory must exist there and must still be a file or
-#   a directory as the live mount of the same service and target is;
+#   be there, from the same path of the checkout (the deploy and the importer rely on that layout), and every bind
+#   source inside the new commit's directory must exist there and must still be a file or a directory as the live
+#   mount of the same service and target is;
 # - every named-volume mount of the live stack (the database in /var/lib/mysql, WordPress, Caddy's certificates) must
 #   still be there and resolve to the same Docker volume. Moving data to another volume is a manual migration.
 read -r -d '' MOUNT_CHECK <<'PY' || true
@@ -243,9 +244,13 @@ for (name, target), src in sorted(new_binds.items()):
         print(f"{name}: {rel} is missing;")
     elif old not in (None, k):
         print(f"{name}: {rel} is a {k} but the live mount at {target} is a {old};")
+live_root = os.path.abspath(sys.argv[1])
 for (name, target), src in sorted(live_binds.items()):
+    was = os.path.relpath(src, live_root)
     if (name, target) not in new_binds:
-        print(f"{name}: {target} would no longer be mounted from {os.path.relpath(src, os.path.abspath(sys.argv[1]))};")
+        print(f"{name}: {target} would no longer be mounted from {was};")
+    elif os.path.relpath(new_binds[(name, target)], root) != was:
+        print(f"{name}: {target} would be mounted from {os.path.relpath(new_binds[(name, target)], root)} instead of {was};")
 for (name, target), vol in sorted(live_vols.items()):
     if new_vols.get((name, target)) != vol:
         print(f"{name}: {target} would no longer use volume {vol} (new: {new_vols.get((name, target)) or 'none'});")
