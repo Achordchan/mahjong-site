@@ -403,6 +403,7 @@ def files(d):
                           "config", "--format", "json"], stdout=subprocess.PIPE, check=True).stdout
     cfg, root, res = json.loads(out), os.path.realpath(d), {}
     for name, svc in (cfg.get("services") or {}).items():
+        res[name] = {}
         m = []
         for v in svc.get("volumes") or []:
             if v.get("type") == "bind":
@@ -416,14 +417,15 @@ def files(d):
         for key, s in m:
             src = os.path.realpath(s) if s else ""
             if src and os.path.isfile(src) and src.startswith(root + os.sep):
-                res.setdefault(name, {})[key] = os.path.relpath(src, root)
+                res[name][key] = os.path.relpath(src, root)
     return res
 
 live, new = files(sys.argv[1]), files(sys.argv[2])
 for name, mounts in sorted(new.items()):
-    # A service that mounts another file now (a changed declaration, or a symlink anywhere on the way that points
-    # elsewhere) is recreated even if no file's content changed.
-    if name in live and live[name] != mounts:
+    # A service that mounts another file now (a changed declaration, a symlink anywhere on the way that points
+    # elsewhere, or a first or last file mount) is recreated even if no file's content changed. Also when the live
+    # stack has no such service: a failed attempt may have started it with other files.
+    if live.get(name, {}) != mounts:
         print(f"R\t{name}\t")
     for rel in sorted(set(mounts.values())):
         # One record per line, tab-separated: a name that cannot be written that way exactly (control characters,

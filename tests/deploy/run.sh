@@ -157,6 +157,26 @@ commit "point the declaration at another existing file" sed -i 's#file: ./conten
 deploy
 check "switching the declaration to another existing file recreates redis" logged "compose up -d --force-recreate --no-deps redis"
 
+echo "== a file mount added by a failed attempt and switched by the retry"
+add_db_config() {
+  python3 - <<'PY'
+p = "docker-compose.yml"; s = open(p).read()
+s = s.replace("  db:\n", "  db:\n    configs: [{source: dcfg, target: /etc/test-db.conf}]\n", 1)
+s = s.replace("\nconfigs:\n", "\nconfigs:\n  dcfg:\n    file: ./content/db-a.conf\n", 1)
+open(p, "w").write(s)
+PY
+  echo a > content/db-a.conf; echo b > content/db-b.conf; touch_page
+}
+commit "db config + content" add_db_config
+on "$IMPFAIL"
+deploy
+off "$IMPFAIL"
+check "the attempt fails at the import" failed
+commit "db config from another existing file" sed -i 's#file: ./content/db-a.conf#file: ./content/db-b.conf#' docker-compose.yml
+deploy
+check "the retry deploys" rc_is 0
+check "and recreates db" grep -q 'compose up -d --force-recreate --no-deps.* db' "$DLOG"
+
 echo "== interrupted full restore: stopping needs a typed restore, started never goes back"
 commit "bad content 2" touch_page
 on "$IMPFAIL"
