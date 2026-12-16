@@ -137,7 +137,7 @@ main() {
   # project, so each must be this checkout's. Deploys never change the project name, so it is the last deploy's,
   # rendered from a full copy of that commit (with the server's .env, under this directory's name) since the failed
   # checkout may lack files the old docker-compose.yml needs.
-  local project rows cid dir tmp ref
+  local project rows cid dir tmp ref allvols required names vol owner
   tmp=$(mktemp -d "$APP_DIR/.compose-check.XXXXXX"); ref=$tmp/$(basename "$APP_DIR")
   # Checked out as deploy.sh does (read-tree + checkout-index: every tracked file, whatever .gitattributes says).
   if mkdir "$ref" && GIT_INDEX_FILE="$tmp/index" git read-tree "$base" \
@@ -145,6 +145,17 @@ main() {
       && [ ! -e "$ref/.env" ] && [ ! -L "$ref/.env" ] && cp -p .env "$ref/.env"; then
     project=$(docker compose --project-directory "$ref" -f "$ref/docker-compose.yml" config --format json 2>/dev/null \
       | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["name"])') || project=""
+    # Its volumes: all of them (every profile) and those its running services mount (the profiles .env enables).
+    allvols=$(docker compose --project-directory "$ref" -f "$ref/docker-compose.yml" --profile '*' config --format json \
+      2>/dev/null | python3 -I -c 'import json, sys; print("\n".join({v.get("name") or k for k, v in (json.load(sys.stdin).get("volumes") or {}).items()}))') \
+      || project=""
+    required=$(docker compose --project-directory "$ref" -f "$ref/docker-compose.yml" config --format json 2>/dev/null \
+      | python3 -I -c 'import json, sys
+cfg = json.load(sys.stdin); vols = cfg.get("volumes") or {}
+print("\n".join(sorted({(vols.get(v["source"]) or {}).get("name") or v["source"]
+                         for svc in (cfg.get("services") or {}).values() for v in svc.get("volumes") or []
+                         if v.get("type") == "volume" and v.get("source")})))
+') || project=""
   else
     project=""
   fi
@@ -162,6 +173,28 @@ main() {
       echo "Compose project $project has container $cid of ${dir:-an unknown directory}, not this site; nothing was changed" >&2; exit 3
     fi
   done <<< "$rows"
+  # The volumes it will mount, the database a full rollback empties and restores above all: the running stack's must
+  # exist, and every one that exists must be this project's and used by no other application's container.
+  if ! names=$(docker volume ls -q); then echo "cannot list Docker volumes; nothing was changed" >&2; exit 1; fi
+  while read -r vol; do
+    [ -z "$vol" ] || grep -Fxq -- "$vol" <<< "$names" \
+      || { echo "volume $vol of ${base:0:7} is missing; restore it first; nothing was changed" >&2; exit 3; }
+  done <<< "$required"
+  while read -r vol; do
+    [ -n "$vol" ] && grep -Fxq -- "$vol" <<< "$names" || continue
+    owner=$(docker volume inspect -f '{{index .Labels "com.docker.compose.project"}}' "$vol") || owner=""
+    [ "$owner" = "$project" ] \
+      || { echo "volume $vol belongs to ${owner:-no Compose project}, not $project; nothing was changed" >&2; exit 3; }
+    if ! rows=$(docker ps -a --filter "volume=$vol" --format '{{.ID}} {{.Label "com.docker.compose.project.working_dir"}}'); then
+      echo "cannot list containers; nothing was changed" >&2; exit 1
+    fi
+    while read -r cid dir; do
+      [ -n "$cid" ] || continue
+      if [ -z "$dir" ] || [ "$(realpath -m "$dir")" != "$(realpath "$APP_DIR")" ]; then
+        echo "volume $vol is used by container $cid of ${dir:-an unknown directory}, not this site; nothing was changed" >&2; exit 3
+      fi
+    done <<< "$rows"
+  done <<< "$allvols"
   # From here on this rollback counts: new generation now, and again on exit (see bump_generation).
   GEN_PATH="$APP_DIR/.rollback-generation"
   bump_generation

@@ -325,6 +325,17 @@ print("\n".join(sorted({v.get("name") or k for k, v in (json.load(sys.stdin).get
 '); then
   rm -rf "$CHECK_PARENT"; log "ERROR: could not list the volumes of ${NEW:0:7}; nothing was changed."; exit 1
 fi
+# The volumes the live stack's services mount (the last successful deploy, as a plain docker compose up runs it with
+# the profiles .env enables): its data. They must exist; Compose would silently create an empty one in its place.
+if ! REQUIRED_VOLUMES=$(docker compose --project-directory "$REF_DIR" -f "$REF_DIR/docker-compose.yml" config --format json \
+    | python3 -I -c 'import json, sys
+cfg = json.load(sys.stdin); vols = cfg.get("volumes") or {}
+print("\n".join(sorted({(vols.get(v["source"]) or {}).get("name") or v["source"]
+                         for svc in (cfg.get("services") or {}).values() for v in svc.get("volumes") or []
+                         if v.get("type") == "volume" and v.get("source")})))
+'); then
+  rm -rf "$CHECK_PARENT"; log "ERROR: could not list the volumes of the live stack; nothing was changed."; exit 1
+fi
 rm -rf "$CHECK_PARENT"
 if [ -z "$CUR_PROJECT" ] || [ "$CUR_PROJECT" != "$NEW_PROJECT" ]; then
   log "ERROR: the Compose project name would change from '${CUR_PROJECT:-?}' to '${NEW_PROJECT:-?}'; nothing was changed."
@@ -346,8 +357,12 @@ while read -r cid dir; do
     log "ERROR: Compose project $CUR_PROJECT has container $cid of ${dir:-an unknown directory}, not this site; nothing was changed."; exit 1
   fi
 done <<< "$ROWS"
+if ! VOLUME_NAMES=$(docker volume ls -q); then log "ERROR: cannot list Docker volumes; nothing was changed."; exit 1; fi
+while read -r vol; do
+  [ -z "$vol" ] || grep -Fxq -- "$vol" <<< "$VOLUME_NAMES" \
+    || { log "ERROR: volume $vol of the live stack is missing (Compose would start it empty); restore it first; nothing was changed."; exit 1; }
+done <<< "$REQUIRED_VOLUMES"
 if [ -n "$STACK_VOLUMES" ]; then
-  if ! VOLUME_NAMES=$(docker volume ls -q); then log "ERROR: cannot list Docker volumes; nothing was changed."; exit 1; fi
   while read -r vol; do
     [ -n "$vol" ] && grep -Fxq -- "$vol" <<< "$VOLUME_NAMES" || continue
     owner=$(docker volume inspect -f '{{index .Labels "com.docker.compose.project"}}' "$vol") || owner=""

@@ -143,9 +143,10 @@ named-volume mount (database, WordPress files, Caddy certificates) at another vo
 (driver, options) of a live volume, or drops, moves or changes the kind of a live bind mount (wpcli's `/scripts` and
 `/content`, theme, mu-plugins, PHP and Caddy configuration), or adds a new mount beneath a live one (say under
 `/content` or `/var/www/html`). Because other applications run on this server, it also stops if the Compose project
-has a container that is not this checkout's (by Compose's working-directory label), or if the commit adds a named
-volume that already exists for another project or is used by another application's container. Rollbacks make the same
-container check.
+has a container that is not this checkout's (by Compose's working-directory label), if a named volume the commit uses
+exists for another project or is used by another application's container, or if a volume the live stack mounts is
+missing (Compose would start it empty). Rollbacks make the same container and volume checks against the last deploy's
+configuration, and the nightly backup is skipped while the project has a container that is not this checkout's.
 
 Only one of those is a migration: giving a named volume a new name, so the data moves to a new volume. That is done by
 hand on the server with the installed copy of `scripts/migrate.sh`, as root in a terminal, and the commit must rename

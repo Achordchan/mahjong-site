@@ -53,6 +53,21 @@ if ! wpcli_clear; then echo "$(date '+%F %T') backup skipped: no backup tonight"
 # Every docker compose call uses exactly this file: no automatic discovery of compose.yaml & co., no override files,
 # whatever the checkout or .env holds (Compose gives the environment precedence over .env).
 export COMPOSE_FILE=docker-compose.yml
+# docker compose exec picks containers by project and service labels: on this shared server every container of the
+# project must be this checkout's, or the backup could read another application's database and files.
+if ! PROJECT=$(docker compose config --format json | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["name"])') \
+  || [ -z "$PROJECT" ] \
+  || ! ROWS=$(docker ps -a --filter "label=com.docker.compose.project=$PROJECT" \
+       --format '{{.ID}} {{.Label "com.docker.compose.project.working_dir"}}'); then
+  echo "$(date '+%F %T') backup skipped: cannot list the stack's containers" >&2; exit 1
+fi
+while read -r cid dir; do
+  [ -n "$cid" ] || continue
+  if [ -z "$dir" ] || [ "$(realpath -m "$dir")" != "$(realpath "$APP_DIR")" ]; then
+    echo "$(date '+%F %T') backup skipped: Compose project $PROJECT has container $cid of ${dir:-an unknown directory}, not this site" >&2
+    exit 1
+  fi
+done <<< "$ROWS"
 mkdir -p backups
 TS=$(date +%Y%m%d-%H%M)
 # Written under temporary names and renamed only when complete, so a failed run never leaves a file that looks good.
