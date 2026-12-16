@@ -10,3 +10,5 @@ local/
 .deployed-commit.tmp
 .deploy-pending
 .deploy-pending.tmp
+.rollback-dump
+.rollback-dump.tmp

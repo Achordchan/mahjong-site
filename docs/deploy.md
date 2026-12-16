@@ -39,7 +39,7 @@ even if a later commit reverts the files) needs:
 | `scripts/import-content.php` | every import section |
 | `scripts/setup-wordpress.sh` | `setup-wordpress.sh` |
 | `caddy/`, `php/` | recreate the caddy / wordpress container |
-| theme, mu-plugins | nothing extra (bind-mounted directories) |
+| `wp-content/` (theme, mu-plugins) | graceful PHP-FPM reload so OPcache drops old code before the health check |
 
 A theme-only push therefore never touches products, prices, shipping or plugin settings. When a section is
 imported, the repository wins for the items it lists (names, prices, publish status, variations); existing stock
@@ -86,8 +86,9 @@ are bind-mounted, so a pull is enough for PHP/CSS changes; opcache picks them up
 
 A bad deploy: on the server, `git reset --hard <previous commit>` in `/opt/tilegather`, `docker compose up -d`, and
 `docker compose up -d --force-recreate --no-deps caddy wordpress` if `caddy/` or `php/` changed (single-file mounts
-keep the old file otherwise). The failed deploy prints this command with the right commit. The database from just
-before the deploy is the newest `backups/db-predeploy-*.sql.gz`. Then revert the commit on `main` so the next deploy
+keep the old file otherwise). The failed deploy prints this command with the right commit. The failed deploy also
+prints the database dump taken before the first attempt of the change (`.rollback-dump` keeps it out of rotation
+until a deploy succeeds; later retries dump a database that may already hold part of the change). Then revert the commit on `main` so the next deploy
 does not bring it back.
 
 Removing the site entirely: `docker compose down` (volumes stay), remove `/etc/nginx/sites-enabled/tilegather.com`, `nginx -t && systemctl reload nginx`.

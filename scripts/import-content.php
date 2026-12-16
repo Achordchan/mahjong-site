@@ -34,7 +34,7 @@ function tg_product_problem($d, $dir) {
         return 'dimensions must be a list of three numbers [length, width, height]';
     }
     if (!is_array($d['gallery'] ?? null) || !array_is_list($d['gallery']) || count(array_filter($d['gallery'], $is_str)) !== count($d['gallery'])) return 'gallery must be a list of file names';
-    if (isset($d['upsells']) && !is_array($d['upsells'])) return 'upsells must be a list';
+    if (isset($d['upsells']) && (!is_array($d['upsells']) || !array_is_list($d['upsells']) || count(array_filter($d['upsells'], $is_str)) !== count($d['upsells']))) return 'upsells must be a list of SKUs';
     if (empty($d['variations'])) return $is_price($d['price'] ?? null) ? '' : 'missing or invalid price';
     if (!is_array($d['variations'])) return 'variations must be a list';
     $names = $d['attributes'] ?? (isset($d['attribute']) ? [$d['attribute']] : null);
@@ -232,6 +232,7 @@ if ($tg_do('products')) {
     }
     if ($bad) $products = [];
 }
+$saved = [];
 if ($products) {
     foreach ($products as $d) {
         // Every image the product uses must resolve before anything is saved; otherwise its current images stay.
@@ -338,14 +339,19 @@ if ($products) {
         update_post_meta($id, '_yoast_wpseo_title', $d['seo_title']);
         update_post_meta($id, '_yoast_wpseo_metadesc', $d['meta_description']);
         $note = $missing ? ' (missing images: ' . implode(', ', array_unique($missing)) . ')' : '';
+        $saved[$d['sku']] = true;
         WP_CLI::success("product {$d['sku']} (#$id)$note");
     }
-    // "Pairs well with": products.json "upsells" lists SKUs, set once every product exists.
+    // "Pairs well with": products.json "upsells" lists SKUs, set once every product exists. Only products saved above
+    // are touched, and a list with an unknown SKU is reported instead of being saved without it.
     foreach ($products as $d) {
-        if (!isset($d['upsells'])) continue;
+        if (!isset($d['upsells']) || empty($saved[$d['sku']])) continue;
         $p = wc_get_product(wc_get_product_id_by_sku($d['sku']));
-        if (!$p) continue;
-        $p->set_upsell_ids(array_values(array_filter(array_map('wc_get_product_id_by_sku', $d['upsells']))));
+        if (!$p) { tg_warn("upsells for {$d['sku']}: product not found"); continue; }
+        $ids = array_map('wc_get_product_id_by_sku', $d['upsells']);
+        $unknown = array_values(array_diff_key($d['upsells'], array_filter($ids)));
+        if ($unknown) { tg_warn("upsells for {$d['sku']} not updated, unknown SKUs: " . implode(', ', $unknown)); continue; }
+        $p->set_upsell_ids(array_values($ids));
         $p->save();
     }
 }

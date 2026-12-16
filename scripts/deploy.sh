@@ -20,7 +20,8 @@
 #                                                the repository's values, so it never runs on an unrelated push)
 #   caddy/*, php/*                             -> recreate the caddy / wordpress container (single-file bind mounts
 #                                                keep the old file until the container is recreated)
-#   anything else (theme, mu-plugins)          -> nothing extra: they are bind-mounted directories
+#   wp-content/ (theme, mu-plugins)            -> graceful PHP-FPM reload, so OPcache drops the old bytecode before
+#                                                the health check (it would otherwise revalidate only after 60 s)
 # Setup and import output is shown in full; an item the importer cannot import fails the deploy.
 # "deploy <sha> full" (a manual run with full sync) runs setup and every import section.
 # With a <sha>, origin/main must still be at that commit; if main has moved on, this run exits 78 without changing
@@ -68,10 +69,10 @@ for c in "$OLD" "$BASE"; do
 done
 
 # Backups hold customer data: readable by root only.
+TS=$(date +%Y%m%d-%H%M%S)
 (
   umask 077
   mkdir -p backups && chmod 700 backups
-  TS=$(date +%Y%m%d-%H%M%S)
   # Written under a temporary name and renamed only when the whole dump succeeded, so an interrupted dump is never
   # mistaken for the newest db-predeploy-*.sql.gz.
   trap 'rm -f "backups/.partial-$TS.sql.gz"' EXIT
@@ -80,9 +81,17 @@ done
   mv "backups/.partial-$TS.sql.gz" "backups/db-predeploy-$TS.sql.gz"
   log "database backup backups/db-predeploy-$TS.sql.gz"
 )
-# Keep only the newest KEEP_BACKUPS pre-deploy dumps so frequent deploys cannot fill the disk
-# (the nightly scripts/backup.sh keeps its own copies for 14 days).
-ls -1t backups/db-predeploy-*.sql.gz 2>/dev/null | tail -n +$((KEEP_BACKUPS + 1)) | xargs -r rm -f
+# The rollback dump is the one taken before the first attempt of the current change: retries of a failed deploy
+# dump a database that already holds part of the change, so they must not replace it. It is kept out of rotation
+# until a deploy succeeds.
+if [ ! -s .deploy-pending ] || [ ! -s .rollback-dump ] || [ ! -f "$(cat .rollback-dump)" ]; then
+  echo "backups/db-predeploy-$TS.sql.gz" > .rollback-dump.tmp
+  mv .rollback-dump.tmp .rollback-dump
+fi
+ROLLBACK_DUMP=$(cat .rollback-dump)
+# Keep only the newest KEEP_BACKUPS pre-deploy dumps (plus the rollback dump) so frequent deploys cannot fill the
+# disk (the nightly scripts/backup.sh keeps its own copies for 14 days).
+ls -1t backups/db-predeploy-*.sql.gz 2>/dev/null | { grep -vxF "$ROLLBACK_DUMP" || true; } | tail -n +$((KEEP_BACKUPS + 1)) | xargs -r rm -f
 
 # Work to do = what changed since the last successful deploy, plus anything a failed deploy left pending
 # (.deploy-pending). Keeping the pending list matters when a later commit reverts a partly applied one: the diff
@@ -99,6 +108,7 @@ OPS=()
 [ -s .deploy-pending ] && mapfile -t OPS < .deploy-pending
 if changed caddy/; then OPS+=(recreate:caddy); fi
 if changed php/; then OPS+=(recreate:wordpress); fi
+if changed wp-content/; then OPS+=(reload:php); fi
 if [ "$FULL" = yes ] || changed scripts/setup-wordpress.sh; then OPS+=(setup); fi
 for s in categories pages posts products; do
   if [ "$FULL" = yes ] || changed scripts/import-content.php "content/$s/"; then OPS+=("import:$s"); fi
@@ -118,6 +128,11 @@ docker compose up -d 2>&1 | tail -n 20
 if [ ${#RECREATE[@]} -gt 0 ]; then
   log "recreating ${RECREATE[*]} (mounted config changed)"
   docker compose up -d --force-recreate --no-deps "${RECREATE[@]}" 2>&1 | tail -n 20
+fi
+if has reload:php && ! has recreate:wordpress; then
+  log "reloading PHP-FPM (theme or mu-plugin code changed)"
+  docker compose kill -s USR2 wordpress 2>&1 | tail -n 2   # SIGUSR2 = php-fpm graceful reload; the container keeps running
+  sleep 2
 fi
 
 if has setup; then
@@ -148,10 +163,10 @@ if [ "$ok" != yes ]; then
   # recreating the containers whose single-file config mounts would otherwise keep the bad file.
   ROLLBACK="cd $APP_DIR && git reset --hard $BASE && docker compose up -d && docker compose up -d --force-recreate --no-deps caddy wordpress"
   log "ERROR: home page check failed (last status $code). Roll back the code with: $ROLLBACK"
-  log "(database backup from before this deploy: the newest backups/db-predeploy-*.sql.gz)"
+  log "Database from before this change (kept until a deploy succeeds): $APP_DIR/$ROLLBACK_DUMP"
   exit 1
 fi
 echo "$NEW" > .deployed-commit.tmp
 mv .deployed-commit.tmp .deployed-commit
-rm -f .deploy-pending
+rm -f .deploy-pending .rollback-dump
 log "deployed $(git log -1 --format='%h %s') (home page 200)"
