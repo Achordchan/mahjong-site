@@ -220,6 +220,7 @@ fi
 #   Caddy configuration…) must still be there, from the same path of the checkout (the deploy and the importer rely
 #   on that layout), and every bind source inside the new commit's directory must exist there and must still be a
 #   file or a directory as the live mount of the same service and target is;
+# - no new mount of any kind may be added beneath a live mount of the same service (it would hide files);
 # - every named-volume mount of the live stack (the database in /var/lib/mysql, WordPress, Caddy's certificates) must
 #   still be there and resolve to the same Docker volume. Moving data to another volume is a manual migration.
 read -r -d '' MOUNT_CHECK <<'PY' || true
@@ -232,23 +233,26 @@ def mounts(d):
     cfg = json.loads(out)
     root = os.path.abspath(d)
     top = cfg.get("volumes") or {}
-    binds, vols = {}, {}
+    binds, vols, every = {}, {}, set()
     for name, svc in (cfg.get("services") or {}).items():
+        for t in svc.get("tmpfs") or []:
+            every.add((name, t.split(":")[0].rstrip("/") or "/"))
         for v in svc.get("volumes") or []:
             key = (name, v.get("target") or "")
+            every.add((name, (v.get("target") or "").rstrip("/") or "/"))
             if v.get("type") == "bind":
                 src = os.path.abspath(v.get("source") or "")
                 if src == root or src.startswith(root + os.sep):
                     binds[key] = src
             elif v.get("type") == "volume" and v.get("source"):
                 vols[key] = (top.get(v["source"]) or {}).get("name") or v["source"]
-    return root, binds, vols
+    return root, binds, vols, every
 
 def kind(p):
     return "file" if os.path.isfile(p) else "directory" if os.path.isdir(p) else None
 
-_, live_binds, live_vols = mounts(sys.argv[1])
-root, new_binds, new_vols = mounts(sys.argv[2])
+_, live_binds, live_vols, live_every = mounts(sys.argv[1])
+root, new_binds, new_vols, new_every = mounts(sys.argv[2])
 for (name, target), src in sorted(new_binds.items()):
     rel = os.path.relpath(src, root)
     k = kind(src)
@@ -267,6 +271,12 @@ for (name, target), src in sorted(live_binds.items()):
 for (name, target), vol in sorted(live_vols.items()):
     if new_vols.get((name, target)) != vol:
         print(f"{name}: {target} would no longer use volume {vol} (new: {new_vols.get((name, target)) or 'none'});")
+# A new mount of any kind (bind, volume, anonymous, tmpfs) beneath a live mount would hide part of it.
+live_targets = {(n, t.rstrip("/") or "/") for (n, t) in list(live_binds) + list(live_vols)}
+for (name, target) in sorted(new_every - live_every):
+    for (n, t) in sorted(live_targets):
+        if n == name and target.startswith(t.rstrip("/") + "/"):
+            print(f"{name}: a new mount at {target} would hide part of the live mount at {t};")
 PY
 if ! BAD_MOUNTS=$(python3 -I -c "$MOUNT_CHECK" "$REF_DIR" "$CHECK_DIR"); then
   rm -rf "$CHECK_PARENT"; log "ERROR: could not list the mounts of ${NEW:0:7}; nothing was changed."; exit 1

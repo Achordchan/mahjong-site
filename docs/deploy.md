@@ -140,9 +140,10 @@ Before touching anything, a deploy checks the incoming commit and stops if it: t
 `backups/`, the deploy and rollback state files), adds another Compose file, has a `docker-compose.yml` that Compose
 rejects with that commit's files and the server's `.env`, changes the Compose project name, points a live
 named-volume mount (database, WordPress files, Caddy certificates) at another volume, or drops, moves or changes
-the kind of a live bind mount (wpcli's `/scripts` and `/content`, theme, mu-plugins, PHP and Caddy configuration).
-Those are migrations: do them by hand on the server (take the lock with `flock /opt/tilegather/.deploy.lock`, back
-up, change, check), then push the matching commit.
+the kind of a live bind mount (wpcli's `/scripts` and `/content`, theme, mu-plugins, PHP and Caddy configuration),
+or adds a new mount beneath a live one (say under `/content` or `/var/www/html`). Those are migrations: on the
+server, open a shell holding the deploy lock with `flock -x /opt/tilegather/.deploy.lock bash`, and inside it back
+up, make the change, check the site, then `exit` to release the lock; push the matching commit afterwards.
 
 ## Rollback
 
