@@ -25,9 +25,9 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: deploy-production
-  cancel-in-progress: false
+# No concurrency group: GitHub keeps only one pending run per group, so a re-run of an old run could cancel the
+# pending run of the newest commit. Runs are serialized on the server instead (deploy lock, waiting up to 10 min),
+# and a run for a commit that is no longer main's head exits 78 (superseded) without changing anything.
 
 jobs:
   deploy:

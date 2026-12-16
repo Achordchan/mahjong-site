@@ -108,20 +108,23 @@ fi
 ATTEMPT=$(cat .deploy-attempt)
 
 # Backups hold customer data: readable by root only.
-TS=$(date +%Y%m%d-%H%M%S)
-# take_dump <timestamp>: dump the database to backups/predeploy-<timestamp>.sql.gz; returns non-zero on failure.
+# Every dump gets its own name (time + this process's PID), and is published with ln, which never replaces an existing
+# file: a retry in the same second can neither overwrite the protected rollback dump nor any other.
+dump_name() { echo "predeploy-$(date +%Y%m%d-%H%M%S)-$$-$1.sql.gz"; }
+DUMP=$(dump_name a)
+# take_dump <name>: dump the database to backups/<name>; returns non-zero on failure or if that name exists.
 # Explicit "|| exit 1" on each step: errexit does not apply inside a subshell whose status is tested.
 take_dump() (
   umask 077
   mkdir -p backups && chmod 700 backups || exit 1
   # Written under a temporary name and renamed only when the whole dump succeeded, so an interrupted dump is never
   # mistaken for the newest predeploy-*.sql.gz.
-  trap 'rm -f "backups/.partial-$1.sql.gz"' EXIT
+  trap 'rm -f "backups/.partial-$1"' EXIT
   # The password goes through MYSQL_PWD inside the container, never on a command line (visible in ps).
   docker compose exec -T db sh -c 'MYSQL_PWD="$MARIADB_PASSWORD" exec mariadb-dump -u"$MARIADB_USER" --single-transaction --quick "$MARIADB_DATABASE"' \
-    | gzip > "backups/.partial-$1.sql.gz" || exit 1
-  mv "backups/.partial-$1.sql.gz" "backups/predeploy-$1.sql.gz" || exit 1
-  log "database backup backups/predeploy-$1.sql.gz"
+    | gzip > "backups/.partial-$1" || exit 1
+  ln "backups/.partial-$1" "backups/$1" || exit 1   # fails if backups/$1 exists; the trap removes the partial name
+  log "database backup backups/$1"
 )
 dump_ok() { [ -f "$1" ] && [ -s "$1" ] && gzip -t "$1" 2>/dev/null; }
 db_up() { docker compose exec -T db healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1; }
@@ -136,7 +139,7 @@ if [ -e .rollback-dump ] && ! dump_ok "$(cat .rollback-dump)"; then
   exit 1
 fi
 DB_RECOVERY=no
-if ! take_dump "$TS"; then
+if ! take_dump "$DUMP"; then
   # A deploy never changes anything without a fresh backup, with one exception: the database is down, this retries
   # a failed deploy, and the dump from before that change is kept and intact. The database may be down because of
   # the very change this run fixes (say a bad database setting in docker-compose.yml), so the checkout and the
@@ -154,7 +157,7 @@ fi
 # earlier attempt failed (even one whose plan had no steps, such as a docker-compose.yml-only change).
 # Created only when absent (an existing one was validated above).
 if [ ! -e .rollback-dump ]; then
-  echo "backups/predeploy-$TS.sql.gz" > .rollback-dump.tmp
+  echo "backups/$DUMP" > .rollback-dump.tmp
   mv .rollback-dump.tmp .rollback-dump
 fi
 ROLLBACK_DUMP=$(cat .rollback-dump)
@@ -219,7 +222,7 @@ fi
 
 if [ "$DB_RECOVERY" = yes ]; then
   for _ in $(seq 1 30); do db_up && break; sleep 2; done
-  if ! take_dump "$(date +%Y%m%d-%H%M%S)"; then log "ERROR: database still unavailable after applying Compose"; exit 1; fi
+  if ! take_dump "$(dump_name r)"; then log "ERROR: database still unavailable after applying Compose"; exit 1; fi
 fi
 DB_CHANGED=no rc=0
 if has setup; then
