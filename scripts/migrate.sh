@@ -132,6 +132,53 @@ stack_check() {
   return $rc
 }
 
+# ports_ok <compose file> <private port> <public port>: rendered with BIND_PORT set to either port, the only published
+# port of the whole stack is caddy on 127.0.0.1:<that port>, and nothing else in the configuration changes with it
+# (project name, volumes, mounts…): the private trial runs on exactly the storage and containers that go public.
+PORTS_CHECK='
+import json, sys
+a, b = (json.load(open(p)) for p in sys.argv[1:3]); pa, pb = sys.argv[3], sys.argv[4]
+bad = []
+def published(cfg):
+    return [(name, p.get("host_ip") or "0.0.0.0", str(p.get("published") or ""))
+            for name, svc in (cfg.get("services") or {}).items() for p in svc.get("ports") or []]
+for cfg, port in ((a, pa), (b, pb)):
+    found = published(cfg)
+    if found != [("caddy", "127.0.0.1", port)]:
+        bad.append("with BIND_PORT=%s the stack publishes %s, not only caddy on 127.0.0.1:%s"
+                   % (port, ", ".join("%s %s:%s" % f for f in found) or "nothing", port))
+def without_port(cfg):
+    cfg = json.loads(json.dumps(cfg))
+    ((cfg.get("services") or {}).get("caddy") or {}).pop("ports", None)
+    return cfg
+if without_port(a) != without_port(b):
+    bad.append("BIND_PORT changes more than the published port of caddy")
+if bad:
+    print("; ".join(bad)); sys.exit(1)
+'
+ports_ok() {
+  local a b rc=0
+  a=$(mktemp); b=$(mktemp)
+  if BIND_PORT=$2 docker compose --project-directory "$APP_DIR" -f "$1" --profile '*' config --format json > "$a" \
+    && BIND_PORT=$3 docker compose --project-directory "$APP_DIR" -f "$1" --profile '*' config --format json > "$b"; then
+    python3 -I -c "$PORTS_CHECK" "$a" "$b" "$2" "$3" || rc=1
+  else
+    echo "docker compose config failed"; rc=1
+  fi
+  rm -f "$a" "$b"
+  return $rc
+}
+# public_port: BIND_PORT as .env sets it (the port the host nginx proxies to).
+public_port() {
+  local p
+  p=$(env -u BIND_PORT docker compose config --environment | awk 'index($0, "BIND_PORT=") == 1 { v = substr($0, 11) } END { print v }') || return 1
+  echo "${p:-38090}"
+}
+# project_of <compose file>: the Compose project name it resolves to.
+project_of() {
+  docker compose --project-directory "$APP_DIR" -f "$1" config --format json | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["name"])'
+}
+
 cd "$APP_DIR"
 exec 9>"$APP_DIR/.deploy.lock"
 flock -n 9 || stop "a deploy, rollback or backup is running; try again when it has finished"
@@ -188,6 +235,26 @@ git show "$M:docker-compose.yml" > "$CHECK" && docker compose --project-director
   || stop "docker-compose.yml at ${M:0:7} is invalid; this run changed nothing"
 miss=$(stack_check "$CHECK") \
   || stop "docker-compose.yml at ${M:0:7} rewires the stack, which no migration may do: ${miss:-see above}; this run changed nothing"
+PORT=$(public_port) || stop "docker compose config --environment failed; this run changed nothing"
+case "$PORT" in *[!0-9]*) stop "BIND_PORT in .env is not a port number; this run changed nothing" ;; esac
+TRIAL=1; [ "$PORT" != 1 ] || TRIAL=2
+miss=$(ports_ok "$CHECK" "$TRIAL" "$PORT") \
+  || stop "docker-compose.yml at ${M:0:7} cannot be tried on a private port: ${miss:-see above}; this run changed nothing"
+# The project the new configuration runs as must be this site's: stopping it, or up --remove-orphans, must never
+# touch another application's containers on this shared server.
+OLD_YML=$(mktemp "$APP_DIR/.compose-check.XXXXXX.yml"); TMPFILES+=("$OLD_YML")
+git show "$BASE:docker-compose.yml" > "$OLD_YML" || stop "cannot read docker-compose.yml of ${BASE:0:7}; this run changed nothing"
+OLD_PROJECT=$(project_of "$OLD_YML") && NEW_PROJECT=$(project_of "$CHECK") \
+  || stop "cannot resolve the Compose project names; this run changed nothing"
+for project in "$OLD_PROJECT" "$NEW_PROJECT"; do
+  dirs=$(docker ps -a --filter "label=com.docker.compose.project=$project" \
+    --format '{{.Label "com.docker.compose.project.working_dir"}}') \
+    || stop "cannot list the containers of project $project; this run changed nothing"
+  while read -r dir; do
+    [ -z "$dir" ] || [ "$(realpath -m "$dir")" = "$(realpath "$APP_DIR")" ] \
+      || stop "Compose project $project has containers of $dir, another application: this run changed nothing"
+  done <<< "$dirs"
+done
 
 if [ -z "$RESUME" ]; then
   # Backup under the lock, with names of its own (commit, second and process id), published with ln, which never
@@ -220,18 +287,24 @@ if [ "$PHASE" != public ]; then
   # the database through the running stack. Every container of the stack, under the last deploy's configuration and
   # under the new one (a retry may find either running), is stopped before the shell opens, so the data is copied
   # with nothing writing to it and MariaDB's files are at rest; the site is down until the migration starts it again.
-  OLD_YML=$(mktemp "$APP_DIR/.compose-check.XXXXXX.yml"); TMPFILES+=("$OLD_YML")
-  git show "$BASE:docker-compose.yml" > "$OLD_YML" || stop "cannot read docker-compose.yml of ${BASE:0:7}; nothing was changed"
   docker compose --project-directory "$APP_DIR" -f "$OLD_YML" --profile '*' stop \
     && docker compose --project-directory "$APP_DIR" -f "$CHECK" --profile '*' stop \
     || stop "could not stop the stack; check docker compose ps and run $0 $M again"
   [ "$HEAD" = "$M" ] || git merge --ff-only --no-overwrite-ignore --quiet "$M"
   echo "Checkout at ${M:0:7}; the deploy lock is held and the stack is stopped (the site is down). Migrate now in"
-  echo "this shell: copy the data. You may start db, redis or wordpress for the copy, but not caddy, the public"
-  echo "entrance: after the shell this script starts the new configuration on a private port, checks it, and opens it"
-  echo "to the public only when you confirm. Do not edit tracked files or move the checkout. Leave with 'exit' when"
-  echo "the data is copied, or 'exit 1' to stop without recording (the stack then stays as you left it)."
+  echo "this shell: copy the data with throwaway containers, for example"
+  echo "  docker run --rm -v OLD_VOLUME:/from:ro -v NEW_VOLUME:/to alpine cp -a /from/. /to/"
+  echo "and start no container of the stack: after the shell this script starts the new configuration on a private"
+  echo "port, checks it, and opens it to the public only when you confirm. Do not edit tracked files or move the"
+  echo "checkout. Leave with 'exit' when the data is copied, or 'exit 1' to stop without recording."
   bash -i || stop "the migration shell exited with an error: not recorded. Run $0 $M again, or abandon the migration (docs/deploy.md)"
+  # Nothing of the stack may have been started in the shell: a service's dependencies could have brought up Caddy on
+  # the public port, open to orders before any check.
+  for f in "$OLD_YML" "$APP_DIR/docker-compose.yml"; do
+    running=$(docker compose --project-directory "$APP_DIR" -f "$f" --profile '*' ps -q) \
+      || stop "cannot list the stack's containers: not recorded"
+    [ -z "$running" ] || stop "containers of the stack were started in the shell ($(docker compose --project-directory "$APP_DIR" -f "$f" --profile '*' ps --format '{{.Service}}' | tr '\n' ' ')): not recorded. Stop them (docker compose stop); if caddy ran, check whether the new database took orders (docs/deploy.md), then run $0 $M again"
+  done
 fi
 
 # What runs must be what gets recorded: the checkout exactly at the commit, with no tracked file changed.
@@ -300,33 +373,19 @@ pages_ok() {
     done
   done
 }
-# ports_ok <port>: in the configuration as rendered with BIND_PORT=<port>, the only published port of the whole stack
-# is 127.0.0.1:<port> on caddy, so starting it reaches nothing but that port.
-PORTS_CHECK='
-import json, sys
-cfg = json.load(sys.stdin); want = sys.argv[1]; found = []
-for name, svc in (cfg.get("services") or {}).items():
-    for p in svc.get("ports") or []:
-        found.append((name, p.get("host_ip") or "0.0.0.0", str(p.get("published") or "")))
-if found != [("caddy", "127.0.0.1", want)]:
-    print("published ports with BIND_PORT=%s: %s" % (want, ", ".join("%s %s:%s" % f for f in found) or "none")); sys.exit(1)
-'
-ports_ok() { BIND_PORT=$1 docker compose --profile '*' config --format json | python3 -I -c "$PORTS_CHECK" "$1"; }
 
 # The public reaches the site only through the host nginx, which proxies to BIND_PORT. The new configuration is
 # first started with Caddy on a free private port instead (Compose takes BIND_PORT from the environment before .env),
 # so the checks and the operator can try it while no customer can write to the new database; a failure up to here
 # leaves the old storage the only one that has taken orders, and falling back stays simple.
 unset BIND_PORT
-PORT=$(docker compose config --environment | awk 'index($0, "BIND_PORT=") == 1 { v = substr($0, 11) } END { print v }') \
-  || stop "docker compose config failed after the migration: not recorded. Fix it and run $0 $M again"
-PORT=${PORT:-38090}
+PORT=$(public_port) || stop "docker compose config failed after the migration: not recorded. Fix it and run $0 $M again"
 if [ "$PHASE" != public ]; then
   PRIVATE=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])') \
     || stop "could not find a free local port: not recorded"
   [ "$PRIVATE" != "$PORT" ] || stop "the free port is the public one: not recorded; run $0 $M again"
-  miss=$(ports_ok "$PRIVATE") && miss=$(ports_ok "$PORT") \
-    || stop "the stack would not publish only caddy on 127.0.0.1:\$BIND_PORT (${miss:-see docker compose config}): not recorded; the site is down"
+  miss=$(ports_ok "$APP_DIR/docker-compose.yml" "$PRIVATE" "$PORT") \
+    || stop "the configuration cannot be tried on a private port (${miss:-see docker compose config}): not recorded; the site is down"
   export BIND_PORT=$PRIVATE
   docker compose up -d --remove-orphans || stop "could not start the new configuration on port $PRIVATE: not recorded; the site is down"
   verify_running

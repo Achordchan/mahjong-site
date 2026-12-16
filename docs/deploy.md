@@ -161,7 +161,10 @@ is; every named volume (database, WordPress files, Caddy data) must stay a named
 volume or tmpfs; mounts that shared one storage (the WordPress files in wordpress, wpcli and caddy) must still share
 one, by resolved volume name and subpath; nothing new may be mounted beneath another mount; and a new bind must be a
 path the commit tracks, inside the checkout. Data therefore moves only between named volumes, which automatic deploys
-then guard by name.
+then guard by name. Rendered with `BIND_PORT` set to a private port and to the public one, the only published port
+must be Caddy's on `127.0.0.1:$BIND_PORT`, and nothing else may change with it (project name, volumes, mounts), so
+that the private trial below runs exactly what goes public. Neither the last deploy's nor the new Compose project may
+have containers of another directory on this shared server.
 
 Then, still under the lock, it backs up the database and uploads as `backups/premigrate-<commit>-<time>-<pid>.sql.gz`
 and `…-uploads.tgz`: names no other run can overwrite, both checked with `gzip -t` and the uploads archive with `tar
@@ -170,21 +173,21 @@ It writes `.migrate-in-progress` (the target commit and that backup's name), so 
 resumes with that backup, then stops every container of the stack, under both the last deploy's and the new
 configuration, so that no order, admin change or WP-Cron job writes to the old database after it is copied and
 MariaDB's files are at rest: the site is down from here. It fast-forwards the checkout and opens a shell: copy the
-data there (db, redis or wordpress may be started for the copy, but not caddy, the public entrance; do not edit
-tracked files or move the checkout, a fix belongs in a new commit), then `exit`, or `exit 1` to stop.
+data there with throwaway containers (for example `docker run --rm -v OLD:/from:ro -v NEW:/to alpine cp -a /from/.
+/to/`) and start no container of the stack, since a service's dependencies could bring up Caddy on the public port; do
+not edit tracked files or move the checkout, a fix belongs in a new commit, then `exit`, or `exit 1` to stop.
 
-After the shell the checkout must still be exactly the commit with no tracked file changed, and the configuration must
-still pass the check above. The rendered configuration must publish only Caddy, on `127.0.0.1:$BIND_PORT`, so that it
-can be started on another port. The script then starts the new configuration with Caddy on a free private port instead
-of `BIND_PORT` (the host nginx, the only way in for the public, still gets no answer), checks that every service runs
-a container with the new configuration (Compose's config hash) mounting the configured named volumes and bind sources,
-and that `/`, `/shop/` and `/guides/` load there (retried for up to two minutes while the containers start), and
-prints a `curl` line to try it. Only when you type `yes` does it mark the cutover in `.migrate-in-progress`, restart
-Caddy on `BIND_PORT`, check the services and pages again and record the commit, then remove `.migrate-in-progress`.
-Otherwise it stops and says so: fix the cause and run `tilegather-migrate <commit>` again. Before the cutover a retry
-resumes with the first run's backup (verified again) instead of dumping the half-migrated stack; after it, a retry
-warns that the new database is live and only repeats the checks and the record, without stopping the stack or opening
-the copy shell again.
+After the shell no container of the stack may be running, the checkout must still be exactly the commit with no
+tracked file changed, and the configuration must still pass the checks above. The script then starts the new
+configuration with Caddy on a free private port instead of `BIND_PORT` (the host nginx, the only way in for the
+public, still gets no answer), checks that every service runs a container with the new configuration (Compose's config
+hash) mounting the configured named volumes and bind sources, and that `/`, `/shop/` and `/guides/` load there
+(retried for up to two minutes while the containers start), and prints a `curl` line to try it. Only when you type
+`yes` does it mark the cutover in `.migrate-in-progress`, restart Caddy on `BIND_PORT`, check the services and pages
+again and record the commit, then remove `.migrate-in-progress`. Otherwise it stops and says so: fix the cause and run
+`tilegather-migrate <commit>` again. Before the cutover a retry resumes with the first run's backup (verified again)
+instead of dumping the half-migrated stack; after it, a retry warns that the new database is live and only repeats the
+checks and the record, without stopping the stack or opening the copy shell again.
 
 Up to the `yes`, no customer can have written to the new database, so falling back is simple. With the checkout still
 at the new commit, remove the new containers and keep every volume, then start the last deploy on the old storage,
