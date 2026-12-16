@@ -51,6 +51,7 @@ jobs:
           if [ -n "$missing" ]; then echo "::error::Missing production environment secrets:$missing (see docs/deploy.md)"; exit 1; fi
 
       - name: Run the server deploy
+        id: deploy
         env:
           KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           HOST: ${{ secrets.DEPLOY_HOST }}
@@ -63,12 +64,17 @@ jobs:
           printf '%s\n' "$KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
           printf '%s\n' "$KNOWN" > ~/.ssh/known_hosts && chmod 600 ~/.ssh/known_hosts
           # The server runs only its forced deploy command; it accepts the text "deploy <sha> [full]" and nothing else.
+          # Exit 78 = main moved on since this run started: nothing was changed and the newer run deploys.
+          status=0
           ssh -i ~/.ssh/deploy_key -p "${PORT:-22}" \
             -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes \
             -o ConnectTimeout=20 -o ServerAliveInterval=30 \
-            "$USER@$HOST" "deploy ${GITHUB_SHA}${FULL}"
+            "$USER@$HOST" "deploy ${GITHUB_SHA}${FULL}" || status=$?
+          if [ "$status" = 78 ]; then echo "::notice::Superseded by a newer commit on main; not deployed by this run"; echo "superseded=1" >> "$GITHUB_OUTPUT"; exit 0; fi
+          exit "$status"
 
       - name: Check the live site
+        if: steps.deploy.outputs.superseded != '1'
         run: |
           for path in / /shop/ /guides/; do
             code=$(curl -s -o /dev/null -w '%{http_code}' -L --max-time 30 "https://tilegather.com$path")

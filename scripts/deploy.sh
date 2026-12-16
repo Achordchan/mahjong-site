@@ -5,12 +5,15 @@
 # GitHub Actions reaches this through a dedicated SSH key whose authorized_keys line forces this command, so
 # that key can run nothing else. The forced command points at an installed copy outside the repo
 # (/usr/local/sbin/tilegather-deploy): pulling a new version of this file does not change what the key may run.
-# Install or update the copy by hand: install -m 755 /opt/tilegather/scripts/deploy.sh /usr/local/sbin/tilegather-deploy
+# Install or update the copy by hand without moving the checkout (see docs/deploy.md):
+#   git fetch origin main && git show FETCH_HEAD:scripts/deploy.sh > /usr/local/sbin/tilegather-deploy
 #
 # Trust boundary: this runs as root and applies the repository's docker-compose.yml, so whoever can push to main
 # controls the server. Only the owner can push to main; keep it that way (see docs/deploy.md).
 #
-# What runs, decided by the files changed between the old and new commit:
+# What runs, decided by the files changed between the last successfully deployed commit (kept in
+# .deployed-commit, written only after every step and the health check pass, so a failed import is retried by the
+# next deploy) and the new commit:
 #   content/categories|pages|posts|products  -> import-content.php for those sections only
 #   scripts/import-content.php                -> import every section
 #   scripts/setup-wordpress.sh                -> re-run setup (it resets shipping, plugins and store settings to
@@ -20,6 +23,8 @@
 #   anything else (theme, mu-plugins)          -> nothing extra: they are bind-mounted directories
 # Setup and import output is shown in full; an item the importer cannot import fails the deploy.
 # "deploy <sha> full" (a manual run with full sync) runs setup and every import section.
+# With a <sha>, origin/main must still be at that commit; if main has moved on, this run exits 78 without changing
+# anything and the newer workflow run deploys the newer commit.
 #
 # It never touches other sites, host nginx, the .env file, blog_public or the coming-soon switch.
 set -euo pipefail
@@ -31,6 +36,7 @@ KEEP_BACKUPS=10
 REQ=${SSH_ORIGINAL_COMMAND:-deploy}
 if ! [[ $REQ =~ ^deploy(\ [0-9a-f]{7,40})?(\ full)?$ ]]; then echo "refused: $REQ"; exit 64; fi
 FULL=no; [[ $REQ == *" full" ]] && FULL=yes
+WANT=""; [[ $REQ =~ ^deploy\ ([0-9a-f]{7,40}) ]] && WANT=${BASH_REMATCH[1]}
 
 cd "$APP_DIR"
 exec 9>"$APP_DIR/.deploy.lock"
@@ -43,14 +49,23 @@ if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
 fi
 
 OLD=$(git rev-parse HEAD)
+# First run: the checkout is the last deployed state (it was updated only by hand until now).
+[ -s .deployed-commit ] || git rev-parse HEAD > .deployed-commit
+BASE=$(cat .deployed-commit)
 git fetch --quiet origin "$BRANCH"
 NEW=$(git rev-parse FETCH_HEAD)
-log "server at ${OLD:0:7}, origin/$BRANCH at ${NEW:0:7}, full sync: $FULL"
-if ! git merge-base --is-ancestor "$OLD" "$NEW"; then
-  log "ERROR: the server's commit ${OLD:0:7} is not in origin/$BRANCH (history was rewritten or main was reset)."
-  log "Nothing was changed. Reconcile by hand on the server after checking what differs."
-  exit 1
+log "server at ${OLD:0:7}, last deployed ${BASE:0:7}, origin/$BRANCH at ${NEW:0:7}, full sync: $FULL"
+if [ -n "$WANT" ] && [[ $NEW != "$WANT"* ]]; then
+  log "superseded: this run is for ${WANT:0:7} but origin/$BRANCH is at ${NEW:0:7}; nothing changed, the newer run deploys it."
+  exit 78
 fi
+for c in "$OLD" "$BASE"; do
+  if ! git merge-base --is-ancestor "$c" "$NEW"; then
+    log "ERROR: commit ${c:0:7} on the server is not in origin/$BRANCH (history was rewritten or main was reset)."
+    log "Nothing was changed. Reconcile by hand on the server after checking what differs."
+    exit 1
+  fi
+done
 
 # Backups hold customer data: readable by root only.
 (
@@ -65,7 +80,7 @@ fi
 # (the nightly scripts/backup.sh keeps its own copies for 14 days).
 ls -1t backups/db-predeploy-*.sql.gz 2>/dev/null | tail -n +$((KEEP_BACKUPS + 1)) | xargs -r rm -f
 
-CHANGED=$(git diff --name-only "$OLD" "$NEW")
+CHANGED=$(git diff --name-only "$BASE" "$NEW")
 git merge --ff-only --quiet "$NEW"
 if [ "$(git rev-parse HEAD)" != "$NEW" ]; then log "ERROR: checkout is not at ${NEW:0:7} after the update"; exit 1; fi
 
@@ -101,7 +116,7 @@ fi
 
 i=0; code=000
 while [ $i -lt 12 ]; do
-  code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: tilegather.com' -H 'X-Forwarded-Proto: https' "http://127.0.0.1:${BIND_PORT:-38090}/" || true)
+  code=$(curl -s --connect-timeout 5 --max-time 20 -o /dev/null -w '%{http_code}' -H 'Host: tilegather.com' -H 'X-Forwarded-Proto: https' "http://127.0.0.1:${BIND_PORT:-38090}/" || true)
   [ "$code" = 200 ] && break
   i=$((i + 1)); sleep 5
 done
@@ -109,4 +124,5 @@ if [ "$code" != 200 ]; then
   log "ERROR: home page returned $code after deploy. Roll back code with: cd $APP_DIR && git reset --hard $OLD && docker compose up -d"
   exit 1
 fi
+echo "$NEW" > .deployed-commit.tmp && mv .deployed-commit.tmp .deployed-commit
 log "deployed $(git log -1 --format='%h %s') (home page 200)"

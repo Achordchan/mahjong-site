@@ -29,7 +29,8 @@ Every push to `main` (a merged pull request) runs `.github/workflows/deploy.yml`
 deploy-only key, and the server runs `/usr/local/sbin/tilegather-deploy` (an installed copy of `scripts/deploy.sh`):
 database backup to `backups/db-predeploy-*.sql.gz` (root-only, only the newest 10 are kept), `git merge --ff-only`
 to origin/main (it stops without changing anything if the server's commit is not in main), `docker compose up -d`,
-then only what the changed files need:
+then only what changed since the last successful deploy (recorded in `.deployed-commit`, so a failed step is
+retried by the next deploy) needs:
 
 | Changed | Runs |
 | --- | --- |
@@ -54,7 +55,10 @@ boundary: keep the repository owner as the only person who can push or merge.
 ### One-time setup (on the server, as root)
 
 ```
-install -m 755 /opt/tilegather/scripts/deploy.sh /usr/local/sbin/tilegather-deploy
+# Do not git pull first: the first automatic deploy compares against the commit the server is on now.
+# (Before the pull request that adds deploy.sh is merged, fetch its branch instead of main.)
+cd /opt/tilegather && git fetch origin main
+git show FETCH_HEAD:scripts/deploy.sh > /usr/local/sbin/tilegather-deploy && chmod 755 /usr/local/sbin/tilegather-deploy
 ssh-keygen -t ed25519 -N '' -C 'github-actions-tilegather-deploy' -f /root/.ssh/tilegather_deploy
 echo "restrict,command=\"/usr/local/sbin/tilegather-deploy\" $(cat /root/.ssh/tilegather_deploy.pub)" >> /root/.ssh/authorized_keys
 # DEPLOY_KNOWN_HOSTS, read from the server's own host key (not from a network scan):
@@ -69,7 +73,7 @@ Then in GitHub: Settings > Environments > New environment `production`, set "Dep
 
 `restrict` turns off port forwarding, agent forwarding and terminals; `command=` makes the key run only the deploy,
 which accepts nothing but `deploy [<sha>] [full]`. To revoke: delete that line from `/root/.ssh/authorized_keys`.
-When `scripts/deploy.sh` changes, re-run the `install` line by hand (the key keeps running the old copy until then).
+When `scripts/deploy.sh` changes, re-run the `git show` line by hand (the key keeps running the old copy until then).
 
 ### Manual update
 

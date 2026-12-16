@@ -6,3 +6,5 @@ node_modules/
 .DS_Store
 local/
 .deploy.lock
+.deployed-commit
+.deployed-commit.tmp

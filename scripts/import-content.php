@@ -18,10 +18,17 @@ $tg_do = function ($s) use ($tg_sections) { return in_array($s, $tg_sections, tr
 // so a deploy does not pass with content silently left out.
 $GLOBALS['tg_failures'] = 0;
 function tg_warn($msg) { $GLOBALS['tg_failures']++; WP_CLI::warning($msg); }
+// Optional JSON file: missing -> [], present but not a JSON object/array -> counted failure and [].
+function tg_json($file) {
+    if (!is_file($file)) return [];
+    $d = json_decode(file_get_contents($file), true);
+    if (!is_array($d)) { tg_warn("invalid JSON in $file"); return []; }
+    return $d;
+}
 $dir = '/content/categories';
 foreach ($tg_do('categories') ? glob("$dir/*.json") : [] as $file) {
     $d = json_decode(file_get_contents($file), true);
-    if (!$d || empty($d['slug'])) { tg_warn("skip $file"); continue; }
+    if (!is_array($d) || empty($d['slug'])) { tg_warn("skip $file: invalid JSON or no slug"); continue; }
     $parent = 0;
     if (!empty($d['parent'])) { $p = get_term_by('slug', $d['parent'], 'product_cat'); $parent = $p ? $p->term_id : 0; }
     $term = get_term_by('slug', $d['slug'], 'product_cat');
@@ -45,11 +52,12 @@ foreach ($tg_do('pages') ? glob('/content/pages/*.html') : [] as $file) {
     $slug = basename($file, '.html');
     $page = get_page_by_path($slug);
     if (!$page) { tg_warn("no page /$slug/"); continue; }
-    wp_update_post(['ID' => $page->ID, 'post_content' => file_get_contents($file)]);
+    $r = wp_update_post(['ID' => $page->ID, 'post_content' => file_get_contents($file)], true);
+    if (is_wp_error($r)) { tg_warn("page /$slug/: " . $r->get_error_message()); continue; }
     WP_CLI::success("page /$slug/");
 }
 // Page SEO: /content/pages/meta.json maps a page slug (also home, guides, shop) to its Yoast title and description.
-$page_meta = $tg_do('pages') ? (json_decode((string) @file_get_contents('/content/pages/meta.json'), true) ?: []) : [];
+$page_meta = $tg_do('pages') ? tg_json('/content/pages/meta.json') : [];
 foreach ($page_meta as $slug => $m) {
     $page = get_page_by_path($slug);
     if (!$page) { tg_warn("no page /$slug/ for meta"); continue; }
@@ -64,7 +72,7 @@ foreach ($tg_do('posts') ? glob('/content/posts/*.json') : [] as $file) {
     $d = json_decode(file_get_contents($file), true);
     $slug = basename($file, '.json');
     $html = "/content/posts/$slug.html";
-    if (!$d || !is_file($html)) { tg_warn("skip post $slug"); continue; }
+    if (!is_array($d) || !is_file($html)) { tg_warn("skip post $slug: invalid JSON or missing $slug.html"); continue; }
     $existing = get_posts(['name' => $slug, 'post_type' => 'post', 'post_status' => 'any', 'numberposts' => 1]);
     $cat_id = 0;
     if (!empty($d['category'])) {
@@ -140,8 +148,9 @@ function tg_attachment_by_file($file) {
     return (int) $id;
 }
 $pfile = '/content/products/products.json';
-if ($tg_do('products') && is_file($pfile) && function_exists('wc_get_product')) {
-    foreach (json_decode(file_get_contents($pfile), true) as $d) {
+$products = $tg_do('products') ? tg_json($pfile) : [];
+if ($products && function_exists('wc_get_product')) {
+    foreach ($products as $d) {
         $id = wc_get_product_id_by_sku($d['sku']);
         $variable = !empty($d['variations']);
         $product = $id ? wc_get_product($id) : ($variable ? new WC_Product_Variable() : new WC_Product_Simple());
@@ -223,8 +232,7 @@ if ($tg_do('products') && is_file($pfile) && function_exists('wc_get_product')) 
                 $var->set_regular_price($v['price'] ?? $d['price']);
                 $var->set_weight($v['weight'] ?? '');
                 $var->set_description($v['note'] ?? '');
-                if (!$vid) $var->set_stock_status('instock');
-                $var->set_manage_stock(false);
+                if (!$vid) { $var->set_stock_status('instock'); $var->set_manage_stock(false); }
                 $var->set_status('publish');
                 $vimg = !empty($v['image']) ? tg_attachment_by_file($v['image']) : 0;
                 if (!empty($v['image']) && !$vimg) $missing[] = $v['image'];
@@ -242,7 +250,7 @@ if ($tg_do('products') && is_file($pfile) && function_exists('wc_get_product')) 
         WP_CLI::success("product {$d['sku']} (#$id)$note");
     }
     // "Pairs well with": products.json "upsells" lists SKUs, set once every product exists.
-    foreach (json_decode(file_get_contents($pfile), true) as $d) {
+    foreach ($products as $d) {
         if (!isset($d['upsells'])) continue;
         $p = wc_get_product(wc_get_product_id_by_sku($d['sku']));
         if (!$p) continue;
@@ -252,7 +260,7 @@ if ($tg_do('products') && is_file($pfile) && function_exists('wc_get_product')) 
 }
 delete_transient('tg_top_cat_slugs');
 // Image alt text: /content/products/image-alts.json maps a media file name to its alt text.
-$alts = $tg_do('products') ? (json_decode((string) @file_get_contents('/content/products/image-alts.json'), true) ?: []) : [];
+$alts = $tg_do('products') ? tg_json('/content/products/image-alts.json') : [];
 foreach ($alts as $file => $alt) {
     $aid = tg_attachment_by_file($file);
     if ($aid) update_post_meta($aid, '_wp_attachment_image_alt', $alt);
