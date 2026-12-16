@@ -255,10 +255,10 @@ def mounts(d):
                           "--profile", "tools", "--profile", "*", "config", "--format", "json"],
                          stdout=subprocess.PIPE, check=True).stdout
     cfg = json.loads(out)
-    # Bind sources are compared as the kernel resolves them (symlinks followed): a path inside the checkout that is,
-    # or passes through, a symlink to somewhere else is refused, and a retained mount must resolve to the same file
+    # Bind sources are compared as the kernel resolves them (symlinks followed): any source outside the checkout,
+    # written that way or reached through a symlink, is refused, and a retained mount must resolve to the same file
     # or directory of its checkout.
-    root, lexical_root = os.path.realpath(d), os.path.abspath(d)
+    root = os.path.realpath(d)
     top = cfg.get("volumes") or {}
     binds, vols, every, escapes = {}, {}, set(), []
     defs = {(v.get("name") or k): {x: y for x, y in v.items() if x != "name"} for k, v in top.items()}
@@ -279,8 +279,9 @@ def mounts(d):
                 src = os.path.realpath(given)
                 if src == root or src.startswith(root + os.sep):
                     binds[key] = src
-                elif given == lexical_root or given.startswith(lexical_root + os.sep):
-                    escapes.append(f"{name}: {os.path.relpath(given, lexical_root)} resolves to {src}, outside the checkout;")
+                else:
+                    # This server runs other applications: the stack mounts nothing from outside its own checkout.
+                    escapes.append(f"{name}: bind source {os.path.relpath(given, os.path.abspath(d))} resolves to {src}, outside the checkout;")
             elif v.get("type") == "volume" and v.get("source"):
                 sub = os.path.normpath("/" + ((v.get("volume") or {}).get("subpath") or "")).lstrip("/")
                 vols[key] = ((top.get(v["source"]) or {}).get("name") or v["source"]) + (":" + sub if sub else "")
@@ -485,6 +486,17 @@ if [ ${#OPS[@]} -gt 0 ]; then printf '%s\n' "${OPS[@]}" | sort -u > .deploy-pend
 mv .deploy-pending.tmp .deploy-pending
 has() { grep -qx "$1" .deploy-pending; }
 log "to apply: $(tr '\n' ' ' < .deploy-pending)"
+# Setup and imports run the commit's own scripts. A commit from before this runner (say a revert past it after a
+# failed deploy, with the failed attempt's setup and imports still pending) has versions that deleted files on a live
+# site or imported without reporting failures: never run those automatically. See Rollback in docs/deploy.md.
+contract_ok() { git show "$NEW:$1" | grep -q 'tilegather-deploy-contract: 1$'; }
+if { has setup && ! contract_ok scripts/setup-wordpress.sh; } \
+    || { grep -q '^import:' .deploy-pending && ! contract_ok scripts/import-content.php; }; then
+  log "ERROR: ${NEW:0:7} has setup or import scripts from before this deploy runner, and steps are pending for them"
+  log "($(tr '\n' ' ' < .deploy-pending)); they are not run automatically. Nothing in production was changed."
+  log "See \"Reverting past the deploy runner\" in docs/deploy.md."
+  exit 1
+fi
 
 # From here on production changes. Any failure (compose, setup, import, page check) prints how to get back to the
 # last successful deploy, then keeps its exit status.

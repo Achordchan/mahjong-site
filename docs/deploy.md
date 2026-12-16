@@ -142,8 +142,9 @@ that Compose rejects with that commit's files and the server's `.env`, changes t
 named-volume mount (database, WordPress files, Caddy certificates) at another volume or changes the definition
 (driver, options) of a live volume, or drops, moves or changes the kind of a live bind mount (wpcli's `/scripts` and
 `/content`, theme, mu-plugins, PHP and Caddy configuration), or adds a new mount beneath a live one (say under
-`/content` or `/var/www/html`). Bind sources are compared as the kernel resolves them: a source that is, or passes
-through, a symlink out of the checkout is refused, and a symlink to another file of the checkout counts as a move. It
+`/content` or `/var/www/html`). Bind sources are compared as the kernel resolves them: a source outside the checkout,
+written that way or reached through a symlink, is refused (the stack mounts nothing of the other applications), and a
+symlink to another file of the checkout counts as a move. It
 also stops while a directory the stack mounts from the checkout (`caddy/`, `content/`, `php/`, `scripts/`,
 `wp-content/`) holds a file Git does not track, ignored files included: WP-CLI would import it, or WordPress load it, as
 if it had been reviewed (checked again just before setup and imports). A deploy whose first backup fails leaves no
@@ -271,7 +272,9 @@ without it), as root:
   failed change created go too) and the dump loaded into it, the site's Redis object cache is flushed
   (`redis-cli FLUSHALL` in its own container, which must answer `OK`), then the site is started and `/`, `/shop/`, `/guides/` must load completely with 200. Progress
   is kept in `.restore-in-progress`: while it exists, automatic deploys refuse to run. It says `stopping` until no
-  container started from the checkout is left running, then `started`. A run interrupted at `stopping` has not
+  container started from the checkout is left running and a person has typed `restore` at the prompt (the site is
+  offline by then, so nothing written before can be missed; anything else stops there with the site offline and the
+  database untouched), then `started`. A run interrupted at `stopping` has not
   touched the database, but the site may have taken orders in between: the next run says so, and `full` then takes
   the site offline again and restores the dump over those orders too (check first, as for the first run), while
   `code` keeps the database and clears the marker once the site is back. A retry after `started` never goes back to
@@ -300,3 +303,14 @@ before setup or imports run; if that backup fails it stops. In every other case 
 that is up but cannot be dumped, such as a full disk) it changes nothing without a fresh backup.
 
 Removing the site entirely: `docker compose down` (volumes stay), remove `/etc/nginx/sites-enabled/tilegather.com`, `nginx -t && systemctl reload nginx`.
+
+### Reverting past the deploy runner
+
+The deploy runs a commit's own `setup-wordpress.sh` and `import-content.php` only if they carry the line
+`tilegather-deploy-contract: 1`; older versions deleted files on a live site or imported without reporting failures.
+So if the first deploy of the runner fails and `main` is reverted to a commit from before it while setup or imports
+are pending, the deploy refuses before changing anything in production. Prefer fixing forward (a new commit on top of
+the runner). If the revert is really wanted: on the server run `tilegather-rollback code` (or `full`, which also
+restores the database), then remove `/opt/tilegather/.deploy-pending` (the failed attempt's steps, which the old
+scripts must not replay) and run the deploy workflow again: the reverted commit then has nothing to set up or import.
+Once the runner has deployed successfully, a revert past it changes those scripts and is always refused: fix forward.

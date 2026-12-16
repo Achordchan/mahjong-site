@@ -13,6 +13,9 @@
  * variable product in products.json is deleted permanently, and putting it back creates a new variation (new ID,
  * default stock settings). Retract content in WordPress admin; to get back exactly what was there before a failed
  * deploy, restore the database dump that scripts/deploy.sh names when it fails (see Rollback in docs/deploy.md).
+ * scripts/deploy.sh runs this only from a commit carrying the next line (older versions imported every section and
+ * did not report items they skipped):
+ * tilegather-deploy-contract: 1
  */
 $tg_sections = !empty($args) ? $args : ['categories', 'pages', 'posts', 'products'];
 foreach ($tg_sections as $s) {

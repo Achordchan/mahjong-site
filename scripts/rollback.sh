@@ -15,9 +15,10 @@
 #   check first. Progress is kept in .restore-in-progress, and scripts/deploy.sh refuses to run while that file
 #   exists, so a half-finished restore is never deployed over:
 #     stopping -> taking the site offline; the database is untouched, but the site may still have served visitors
-#                 (and taken orders) since. A retry is a new decision, like the first run: it says so, then takes the
-#                 site offline again and checks that nothing of the stack still runs before going on. code also
-#                 works from here (nothing was restored), and clears the marker once the site is back.
+#                 (and taken orders) since. Once nothing of the stack runs any more, a person types restore to
+#                 accept losing every write since the dump (on the first run and on every retry from here);
+#                 anything else stops with the site offline. code also works from here (nothing was restored), and
+#                 clears the marker once the site is back.
 #     started  -> site offline (every container of the stack removed using the known-good docker-compose.yml and
 #                 none of this directory left running, then only db and redis started: no visitor, admin or WP-Cron
 #                 writes), database restored, Redis cache flushed; a retry repeats this from the start (the
@@ -247,6 +248,20 @@ print("\n".join(sorted({(vols.get(v["source"]) or {}).get("name") or v["source"]
     fi
     if [ -n "$running" ]; then
       echo "containers started from $APP_DIR are still running after compose down (stop them by hand): $running" >&2; exit 1
+    fi
+    if [ "$phase" != started ]; then
+      # Orders can arrive until the site is offline, also between a person's check and this point, and a retry
+      # from stopping may follow a long outage: now that nothing can write any more, a person confirms the loss.
+      local when answer=""
+      when=$(date -r "$dump" '+%Y-%m-%d %H:%M %Z')
+      echo "The site is offline and the database untouched. Restoring replaces it with its state at $when ($dump):"
+      echo "every order, customer and edit since then is lost. Check them now (the database still holds them)."
+      echo "Type restore to go on; anything else stops here, the site staying offline (bring it back without"
+      echo "restoring: $0 code)."
+      read -r answer || true
+      if [ "$answer" != restore ]; then
+        echo "not restored; the site is offline. Restore later with $0 full, or bring it back with $0 code" >&2; exit 3
+      fi
     fi
     echo started > .restore-in-progress.tmp
     mv .restore-in-progress.tmp .restore-in-progress

@@ -3,6 +3,8 @@
 # First install (by hand, once): docker compose --profile tools run --rm -e TG_BOOTSTRAP=1 wpcli sh /scripts/setup-wordpress.sh
 # Later runs (deploys):          docker compose --profile tools run --rm wpcli sh /scripts/setup-wordpress.sh
 # Needs env from .env (passed by docker compose): SITE_URL SITE_TITLE SITE_TAGLINE WP_ADMIN_*.
+# scripts/deploy.sh runs this only from a commit carrying the next line (older versions deleted files on a live site):
+# tilegather-deploy-contract: 1
 set -eu
 cd /var/www/html
 # Option update that does not abort when the value is unchanged.
