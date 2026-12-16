@@ -274,7 +274,7 @@ without it), as root:
   (`redis-cli FLUSHALL` in its own container, which must answer `OK`), then the site is started and `/`, `/shop/`, `/guides/` must load completely with 200. Progress
   is kept in `.restore-in-progress`: while it exists, automatic deploys refuse to run. It says `stopping` until no
   container started from the checkout is left running and a person has typed `restore` at the prompt (the site is
-  offline by then, so nothing written before can be missed; the prompt gives the time the backup started, from its
+  offline by then, so nothing written before can be missed; the prompt gives the time the backup started, in UTC, from its
 file name, since writes made during the dump are not in it; anything else stops there with the site offline and the
   database untouched), then `started`. A run interrupted at `stopping` has not
   touched the database, but the site may have taken orders in between: the next run says so, and `full` then takes
@@ -316,5 +316,9 @@ the runner). If the revert is really wanted: on the server run `tilegather-rollb
 restores the database), then remove `/opt/tilegather/.deploy-pending` (the failed attempt's steps, which the old
 scripts must not replay) and deploy on the server with `sudo /usr/local/sbin/tilegather-deploy` (it fetches the
 current `main`; the revert also removed the workflow, and re-running an old workflow run asks for a superseded
-commit): the reverted commit then has nothing to set up or import.
+commit). That works only if the reverted commit has nothing to set up or import compared with the last successful
+deploy: check first with `git -C /opt/tilegather diff --stat "$(sed -n 1p /opt/tilegather/.deployed-commit)"
+origin/main -- scripts/setup-wordpress.sh scripts/import-content.php content/` (after `git fetch`). If it lists
+anything (say content merged before the runner and never deployed), the deploy refuses again: revert that too, or
+fix forward with a commit that keeps the runner's scripts.
 Once the runner has deployed successfully, a revert past it changes those scripts and is always refused: fix forward.

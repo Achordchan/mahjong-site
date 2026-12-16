@@ -261,7 +261,21 @@ def mounts(d):
     root = os.path.realpath(d)
     top = cfg.get("volumes") or {}
     binds, vols, every, escapes = {}, {}, set(), []
-    defs = {(v.get("name") or k): {x: y for x, y in v.items() if x != "name"} for k, v in top.items()}
+    # Every declaration is indexed by the Docker volume it resolves to; two declarations of one volume must agree,
+    # or the check below would see only one of them.
+    defs = {}
+    for k, v in top.items():
+        res, body = v.get("name") or k, {x: y for x, y in v.items() if x != "name"}
+        if res in defs and defs[res] != body:
+            escapes.append(f"volume {res} is declared more than once with different definitions;")
+        defs.setdefault(res, body)
+    # File-backed configs and secrets are host files too: each must be a regular file inside the checkout.
+    for kind_ in ("configs", "secrets"):
+        for k, c in (cfg.get(kind_) or {}).items():
+            if (c or {}).get("file"):
+                src = os.path.realpath(os.path.abspath(c["file"]))
+                if not (src.startswith(root + os.sep) and os.path.isfile(src)):
+                    escapes.append(f"{kind_[:-1]} {k}: file {c['file']} is not a file inside the checkout ({src});")
     for name, svc in (cfg.get("services") or {}).items():
         for t in svc.get("tmpfs") or []:
             every.add((name, t.split(":")[0].rstrip("/") or "/"))
@@ -406,7 +420,8 @@ fi
 # Backups hold customer data: readable by root only.
 # Every dump gets its own name (time + this process's PID), and is published with ln, which never replaces an existing
 # file: a retry in the same second can neither overwrite the protected rollback dump nor any other.
-dump_name() { echo "predeploy-$(date +%Y%m%d-%H%M%S)-$$-$1.sql.gz"; }
+# The name holds the moment the dump starts (its snapshot), in UTC (Z), which the rollback shows as the cut-off.
+dump_name() { echo "predeploy-$(date -u +%Y%m%d-%H%M%SZ)-$$-$1.sql.gz"; }
 DUMP=$(dump_name a)
 # take_dump <name>: dump the database to backups/<name>; returns non-zero on failure or if that name exists.
 # Explicit "|| exit 1" on each step: errexit does not apply inside a subshell whose status is tested.

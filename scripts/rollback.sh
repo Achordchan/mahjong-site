@@ -255,8 +255,14 @@ print("\n".join(sorted({(vols.get(v["source"]) or {}).get("name") or v["source"]
       local when answer=""
       # The dump's snapshot is taken when it starts; deploy.sh names it after that moment (server time), which the
       # file's modification time (its end) is not: writes during a long dump are not in it.
-      if [[ $(basename "$dump") =~ ^predeploy-([0-9]{4})([0-9]{2})([0-9]{2})-([0-9]{2})([0-9]{2})([0-9]{2})- ]]; then
-        when="${BASH_REMATCH[1]}-${BASH_REMATCH[2]}-${BASH_REMATCH[3]} ${BASH_REMATCH[4]}:${BASH_REMATCH[5]}:${BASH_REMATCH[6]} $(date +%Z)"
+      if [[ $(basename "$dump") =~ ^predeploy-([0-9]{4})([0-9]{2})([0-9]{2})-([0-9]{2})([0-9]{2})([0-9]{2})(Z?)- ]]; then
+        when="${BASH_REMATCH[1]}-${BASH_REMATCH[2]}-${BASH_REMATCH[3]} ${BASH_REMATCH[4]}:${BASH_REMATCH[5]}:${BASH_REMATCH[6]}"
+        if [ -n "${BASH_REMATCH[7]}" ]; then
+          when="$when UTC"
+        else
+          # Named by an older deploy.sh in server time, without its offset: a clock change since may shift it.
+          when="$when server time of that day (check from an hour earlier: the name does not say the offset)"
+        fi
       else
         when="an unknown time (check from before the failed deploy started)"
       fi
