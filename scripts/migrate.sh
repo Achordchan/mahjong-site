@@ -217,7 +217,8 @@ docker compose --project-directory "$APP_DIR" -f "$OLD_YML" --profile '*' stop \
 echo "Checkout at ${M:0:7}; the deploy lock is held and the stack is stopped (the site is down). Migrate now in"
 echo "this shell: copy the data with no container running, then docker compose up -d --remove-orphans and check"
 echo "the site. Do not edit tracked files or move the checkout. Leave with 'exit' when done, or 'exit 1' to stop"
-echo "without recording (the stack then stays as you left it)."
+echo "without recording (the stack then stays as you left it). Once the new configuration is up, the site is public"
+echo "and its database live: a fallback from then on must reconcile the orders it took (docs/deploy.md)."
 bash -i || stop "the migration shell exited with an error: not recorded. Run $0 $M again, or abandon the migration (docs/deploy.md)"
 
 # What runs must be what gets recorded: the checkout exactly at the commit, with no tracked file changed.

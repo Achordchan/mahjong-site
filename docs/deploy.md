@@ -173,9 +173,13 @@ configuration, so that no order, admin change or WP-Cron job writes to the old d
 MariaDB's files are at rest: the site is down from here until the migration starts it again. It fast-forwards the
 checkout and opens a shell: migrate there (copy the data with no container running, `docker compose up -d
 --remove-orphans`, check the site; do not edit tracked files or move the checkout, a fix belongs in a new commit),
-then `exit`, or `exit 1` to stop. If it stops, the stack stays as you left it: start it again (`docker compose up -d`)
-or finish the migration; to fall back, start the last deploy's configuration on the old storage, which nothing has
-written to since the stop.
+then `exit`, or `exit 1` to stop. If it stops, the stack stays as you left it. Before the new configuration is
+started, falling back is simple: start the last deploy's configuration on the old storage, which nothing has written
+to since the stop. Once `docker compose up -d` has started the new configuration, the site is public again and the new
+database is the live one: it may take orders, admin changes and WP-Cron writes before the checks below finish, so fix
+forward and run the script again. Falling back from that point means reconciling what the new database accepted since
+the cutover (orders and their customers above all) into the old one by hand; never just restart the old storage or
+restore the premigration backup over it.
 
 The commit is recorded only if that shell exits successfully, the checkout is still exactly the commit with no tracked
 file changed, the configuration still passes the check above, you type `yes` at the prompt, every service runs a
