@@ -23,10 +23,35 @@ sites behind the host nginx. Rules: add only, never modify existing sites or con
    and switch Cloudflare SSL mode to "Full (strict)".
 6. Backups: cron `scripts/backup.sh` nightly.
 
-## Updates
+## Updates (automatic)
 
-`cd /opt/tilegather && git pull && docker compose up -d` (theme and mu-plugins are bind-mounted, so a pull is enough
-for PHP/CSS changes; PHP opcache picks them up within 60 s).
+Every push to `main` (a merged pull request) runs `.github/workflows/deploy.yml`. It SSHes to the server with a
+deploy-only key, and the server runs `/usr/local/sbin/tilegather-deploy` (an installed copy of `scripts/deploy.sh`):
+database backup to `backups/db-predeploy-*.sql.gz`, `git merge --ff-only` to origin/main, `docker compose up -d`,
+`setup-wordpress.sh`, `import-content.php`, then a home-page check. The workflow then checks `/`, `/shop/` and
+`/guides/` over HTTPS. It can also be run by hand: Actions > Deploy > Run workflow.
+
+Merging to `main` is therefore the go-live step: merge only what should be on the live site.
+
+### One-time setup (on the server, as root)
+
+```
+install -m 755 /opt/tilegather/scripts/deploy.sh /usr/local/sbin/tilegather-deploy
+ssh-keygen -t ed25519 -N '' -C 'github-actions-tilegather-deploy' -f /root/.ssh/tilegather_deploy
+echo "restrict,command=\"/usr/local/sbin/tilegather-deploy\" $(cat /root/.ssh/tilegather_deploy.pub)" >> /root/.ssh/authorized_keys
+ssh-keyscan -p <port> <server-ip>     # output = DEPLOY_KNOWN_HOSTS (or copy /etc/ssh/ssh_host_*_key.pub lines as "<ip> <key>")
+```
+
+Then add the repository secrets listed at the top of the workflow (`DEPLOY_SSH_KEY` = contents of
+`/root/.ssh/tilegather_deploy`), and delete the private key file from the server.
+`restrict` turns off port forwarding, agent forwarding and terminals; `command=` makes the key run only the deploy.
+To revoke: delete that line from `/root/.ssh/authorized_keys`.
+When `scripts/deploy.sh` changes, re-run the `install` line by hand (the key keeps running the old copy until then).
+
+### Manual update
+
+`sudo /usr/local/sbin/tilegather-deploy` (or `cd /opt/tilegather && git pull && docker compose up -d`;
+theme and mu-plugins are bind-mounted, so a pull is enough for PHP/CSS changes; opcache picks them up within 60 s).
 
 ## Rollback
 

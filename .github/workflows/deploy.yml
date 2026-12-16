@@ -1,0 +1,73 @@
+# Deploy tilegather.com when main changes (merged pull request or direct push), or by hand from the Actions tab.
+# The job only runs on pushes to main in this repository, never for pull requests or forks, so the secrets
+# below are never handed to code from outside.
+#
+# Secrets (Settings > Secrets and variables > Actions):
+#   DEPLOY_SSH_KEY      private half of the deploy-only key; on the server its authorized_keys line forces
+#                       /usr/local/sbin/tilegather-deploy, so the key cannot open a shell or run anything else
+#   DEPLOY_HOST         server address
+#   DEPLOY_USER         SSH user that owns the forced-command key (root on this server)
+#   DEPLOY_PORT         SSH port (optional, default 22)
+#   DEPLOY_KNOWN_HOSTS  the server's host key line(s), so the runner refuses an impostor server
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.repository == 'Achordchan/mahjong-site'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check secrets
+        env:
+          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          USER: ${{ secrets.DEPLOY_USER }}
+          KNOWN: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          missing=""
+          [ -n "$KEY" ] || missing="$missing DEPLOY_SSH_KEY"
+          [ -n "$HOST" ] || missing="$missing DEPLOY_HOST"
+          [ -n "$USER" ] || missing="$missing DEPLOY_USER"
+          [ -n "$KNOWN" ] || missing="$missing DEPLOY_KNOWN_HOSTS"
+          if [ -n "$missing" ]; then echo "::error::Missing repository secrets:$missing (see docs/deploy.md)"; exit 1; fi
+
+      - name: Run the server deploy
+        env:
+          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          USER: ${{ secrets.DEPLOY_USER }}
+          PORT: ${{ secrets.DEPLOY_PORT }}
+          KNOWN: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$KNOWN" > ~/.ssh/known_hosts && chmod 600 ~/.ssh/known_hosts
+          # The server ignores the command text and runs its forced deploy command; the sha is only for the log.
+          ssh -i ~/.ssh/deploy_key -p "${PORT:-22}" \
+            -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes \
+            -o ConnectTimeout=20 -o ServerAliveInterval=30 \
+            "$USER@$HOST" "deploy ${GITHUB_SHA}"
+
+      - name: Check the live site
+        run: |
+          for path in / /shop/ /guides/; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -L --max-time 30 "https://tilegather.com$path")
+            echo "$path -> $code"
+            [ "$code" = 200 ] || { echo "::error::https://tilegather.com$path returned $code"; exit 1; }
+          done
+
+      - name: Remove the key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key
