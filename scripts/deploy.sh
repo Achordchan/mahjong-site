@@ -247,7 +247,9 @@ if [ "$(git rev-parse HEAD)" != "$NEW" ]; then log "ERROR: checkout is not at ${
 RECREATE=()
 if has recreate:caddy; then RECREATE+=(caddy); fi
 if has recreate:wordpress; then RECREATE+=(wordpress); fi
-docker compose up -d 2>&1 | tail -n 20
+# --remove-orphans: a service the new docker-compose.yml no longer defines stops now, so the health checks below
+# test the stack exactly as this commit defines it.
+docker compose up -d --remove-orphans 2>&1 | tail -n 20
 if [ ${#RECREATE[@]} -gt 0 ]; then
   log "recreating ${RECREATE[*]} (mounted config changed)"
   docker compose up -d --force-recreate --no-deps "${RECREATE[@]}" 2>&1 | tail -n 20
