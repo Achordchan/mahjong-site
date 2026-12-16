@@ -171,7 +171,8 @@ server: neither the last deploy's nor the new Compose project may have a contain
 without a working-directory label counts as foreign); no existing volume it or the last deploy names may be used by a
 container outside this checkout, whatever its labels; a volume of the last deploy must belong to one of those two
 projects; and any other volume, the destination of the copy, must not exist yet, except on a retry with this
-migration's own label (see below).
+migration's own label (see below), and may set nothing but its name in `docker-compose.yml` (no driver, driver
+options, labels or `external`), since the script creates it as a plain local volume.
 
 Then, still under the lock, it backs up the database and uploads as `backups/premigrate-<commit>-<time>-<pid>.sql.gz`
 and `…-uploads.tgz`: names no other run can overwrite, both checked with `gzip -t` and the uploads archive with `tar
