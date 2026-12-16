@@ -36,7 +36,13 @@ KEEP_BACKUPS=10
 # even counts as success there. Only the explicit exits that set INTENDED_EXIT may return them: any other failure
 # that happens to end with one of these codes (say from setup or the importer) is reported as 1.
 INTENDED_EXIT=""
-exit_code() { local rc=$1; if [ "$rc" != "$INTENDED_EXIT" ]; then case $rc in 64|75|78) rc=1 ;; esac; fi; echo "$rc"; }
+exit_code() {
+  local rc=$1
+  if [ "$rc" != "$INTENDED_EXIT" ]; then
+    case $rc in 64|75|78) echo "(a step failed with exit $rc; reported as 1)" >&2; rc=1 ;; esac
+  fi
+  echo "$rc"
+}
 trap 'exit "$(exit_code $?)"' EXIT
 # One fixed container name for every WP-CLI run of a deploy: if a deploy is cut off (SSH session or Compose client
 # killed), its WP-CLI container can keep running without holding the lock. Nothing may start under the lock while
