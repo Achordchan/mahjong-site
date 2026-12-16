@@ -158,6 +158,11 @@ deploy
 check "switching the declaration to another existing file recreates redis" logged "compose up -d --force-recreate --no-deps redis"
 
 echo "== a file mount added by a failed attempt and switched by the retry"
+# Both files are deployed first, so neither has a content change when the mount comes: only the mount itself can
+# make the deploy recreate db.
+commit "two db config files" sh -c 'echo a > content/db-a.conf; echo b > content/db-b.conf'
+deploy
+check "the files deploy" rc_is 0
 add_db_config() {
   python3 - <<'PY'
 p = "docker-compose.yml"; s = open(p).read()
@@ -165,13 +170,14 @@ s = s.replace("  db:\n", "  db:\n    configs: [{source: dcfg, target: /etc/test-
 s = s.replace("\nconfigs:\n", "\nconfigs:\n  dcfg:\n    file: ./content/db-a.conf\n", 1)
 open(p, "w").write(s)
 PY
-  echo a > content/db-a.conf; echo b > content/db-b.conf; touch_page
+  touch_page
 }
 commit "db config + content" add_db_config
 on "$IMPFAIL"
 deploy
 off "$IMPFAIL"
 check "the attempt fails at the import" failed
+check "a new file mount alone plans a db recreate" grep -qx recreate:db "$T/app/.deploy-pending"
 commit "db config from another existing file" sed -i 's#file: ./content/db-a.conf#file: ./content/db-b.conf#' docker-compose.yml
 deploy
 check "the retry deploys" rc_is 0
