@@ -311,11 +311,53 @@ fi
 project_name() { docker compose --project-directory "$1" -f "$1/docker-compose.yml" config 2>/dev/null | sed -n 's/^name: //p' | head -n 1; }
 CUR_PROJECT=$(project_name "$REF_DIR") || CUR_PROJECT=""
 NEW_PROJECT=$(project_name "$CHECK_DIR") || NEW_PROJECT=""
+# Named volumes the new commit adds (resolved names the live configuration does not use), checked below.
+if ! ADDED_VOLUMES=$(python3 -I -c '
+import json, subprocess, sys
+def names(d):
+    out = subprocess.run(["docker", "compose", "--project-directory", d, "-f", d + "/docker-compose.yml",
+                          "--profile", "*", "config", "--format", "json"], stdout=subprocess.PIPE, check=True).stdout
+    return {v.get("name") or k for k, v in (json.loads(out).get("volumes") or {}).items()}
+print("\n".join(sorted(names(sys.argv[2]) - names(sys.argv[1]))))
+' "$REF_DIR" "$CHECK_DIR"); then
+  rm -rf "$CHECK_PARENT"; log "ERROR: could not list the volumes of ${NEW:0:7}; nothing was changed."; exit 1
+fi
 rm -rf "$CHECK_PARENT"
 if [ -z "$CUR_PROJECT" ] || [ "$CUR_PROJECT" != "$NEW_PROJECT" ]; then
   log "ERROR: the Compose project name would change from '${CUR_PROJECT:-?}' to '${NEW_PROJECT:-?}'; nothing was changed."
   log "That moves the site to new containers and volumes: migrate by hand on the server, or keep the name."
   exit 1
+fi
+# This server runs other applications: up --remove-orphans and recreates act on every container of the project, so
+# each must be this checkout's (Compose's working-directory label; a container without one counts as foreign). And a
+# volume the commit adds may not already exist for something else: Compose would mount another application's data.
+this_site() { [ -n "$1" ] && [ "$(realpath -m "$1")" = "$(realpath "$APP_DIR")" ]; }
+if ! ROWS=$(docker ps -a --filter "label=com.docker.compose.project=$CUR_PROJECT" \
+    --format '{{.ID}} {{.Label "com.docker.compose.project.working_dir"}}'); then
+  log "ERROR: cannot list the containers of project $CUR_PROJECT; nothing was changed."; exit 1
+fi
+while read -r cid dir; do
+  [ -n "$cid" ] || continue
+  if ! this_site "$dir"; then
+    log "ERROR: Compose project $CUR_PROJECT has container $cid of ${dir:-an unknown directory}, not this site; nothing was changed."; exit 1
+  fi
+done <<< "$ROWS"
+if [ -n "$ADDED_VOLUMES" ]; then
+  if ! VOLUME_NAMES=$(docker volume ls -q); then log "ERROR: cannot list Docker volumes; nothing was changed."; exit 1; fi
+  while read -r vol; do
+    [ -n "$vol" ] && grep -Fxq -- "$vol" <<< "$VOLUME_NAMES" || continue
+    owner=$(docker volume inspect -f '{{index .Labels "com.docker.compose.project"}}' "$vol") || owner=""
+    users=$(docker ps -a --filter "volume=$vol" --format '{{.ID}} {{.Label "com.docker.compose.project.working_dir"}}') \
+      || { log "ERROR: cannot list the containers using volume $vol; nothing was changed."; exit 1; }
+    while read -r cid dir; do
+      [ -n "$cid" ] || continue
+      this_site "$dir" || { log "ERROR: volume $vol is used by container $cid of ${dir:-an unknown directory}; nothing was changed."; exit 1; }
+    done <<< "$users"
+    if [ "$owner" != "$CUR_PROJECT" ]; then
+      log "ERROR: ${NEW:0:7} adds volume $vol, which already exists for ${owner:-something other than this site}; nothing was changed."
+      exit 1
+    fi
+  done <<< "$ADDED_VOLUMES"
 fi
 
 # Recorded before any other attempt state, so the leftovers check above can always tell whose state it is.

@@ -63,6 +63,8 @@ else:
                            % (k, now))
             moved.setdefault(now, set()).add(was)
         renamed["volumes"][k] = dict(v, name=was)
+    if not moved:
+        bad.append("no volume gets another name; a change that moves no data is a normal deploy")
     for now, sources in sorted(moved.items()):
         if len(sources) > 1:
             bad.append("volume %s would receive the data of %s" % (now, ", ".join(sorted(sources))))
@@ -142,6 +144,15 @@ project_of() {
 # render <compose file>: the whole configuration (all profiles) as the public start runs it, BIND_PORT from .env.
 render() {
   env -u BIND_PORT docker compose --project-directory "$APP_DIR" -f "$1" --profile '*' config --format json
+}
+# digest <compose file>: SHA-256 of the last deploy's and that file's configuration, each rendered across all profiles
+# and as a plain docker compose up runs it (the profiles .env enables), all with BIND_PORT from .env.
+digest() {
+  {
+    render "$OLD_YML" && render "$1" \
+      && env -u BIND_PORT docker compose --project-directory "$APP_DIR" -f "$OLD_YML" config --format json \
+      && env -u BIND_PORT docker compose --project-directory "$APP_DIR" -f "$1" config --format json
+  } | sha256sum | cut -d' ' -f1
 }
 VOLUMES_OF='
 import json, sys
@@ -292,7 +303,7 @@ RENDER=$(mktemp); TMPFILES+=("$RENDER")
 render "$CHECK" > "$RENDER" || stop "docker compose config failed; this run changed nothing"
 # Its digest, with the last deploy's rendering, is recorded in .migrate-in-progress by the first run: every retry must
 # find exactly that configuration, so .env cannot change what the migration was checked and confirmed with.
-DIGEST=$({ render "$OLD_YML" && cat "$RENDER"; } | sha256sum | cut -d' ' -f1) && [ ${#DIGEST} = 64 ] \
+DIGEST=$(digest "$CHECK") && [ ${#DIGEST} = 64 ] \
   || stop "docker compose config failed; this run changed nothing"
 [ -z "$RESUME" ] || [ "$RD" = "$DIGEST" ] \
   || stop "the configuration no longer renders as when this migration started (.env changed?); restore it and run $0 $M again"
@@ -425,7 +436,7 @@ miss=$(stack_check "$APP_DIR/docker-compose.yml") || stop "the configuration is 
 # what it runs as must still be this site's alone, with every new volume the one this migration created.
 AFTER=$(mktemp); TMPFILES+=("$AFTER")
 render "$APP_DIR/docker-compose.yml" > "$AFTER" && cmp -s "$RENDER" "$AFTER" \
-  && [ "$({ render "$OLD_YML" && cat "$AFTER"; } | sha256sum | cut -d' ' -f1)" = "$DIGEST" ] \
+  && [ "$(digest "$APP_DIR/docker-compose.yml")" = "$DIGEST" ] \
   || stop "the configuration no longer renders as it did before the shell (.env changed?): not recorded. Restore it and run $0 $M again"
 miss=$(owned_check "$APP_DIR/docker-compose.yml" after) || stop "${miss:-ownership check failed}: not recorded"
 
@@ -516,7 +527,7 @@ fi
 unset BIND_PORT
 # The configuration about to go public must still be the one checked and tried (the confirmation can take a while).
 render "$APP_DIR/docker-compose.yml" > "$AFTER" \
-  && [ "$({ render "$OLD_YML" && cat "$AFTER"; } | sha256sum | cut -d' ' -f1)" = "$DIGEST" ] \
+  && [ "$(digest "$APP_DIR/docker-compose.yml")" = "$DIGEST" ] \
   || stop "the configuration no longer renders as when this migration started (.env changed?): not opened, not recorded. Restore it and run $0 $M again"
 miss=$(owned_check "$APP_DIR/docker-compose.yml" after) || stop "${miss:-ownership check failed}: not opened, not recorded"
 [ "$(git rev-parse HEAD)" = "$M" ] || stop "the checkout moved to $(git rev-parse --short HEAD): not opened, not recorded. Return it to ${M:0:7} and run $0 $M again"

@@ -127,6 +127,23 @@ main() {
     fi
   fi
   git cat-file -e "$base^{commit}"
+  # This server runs other applications: the rollback's up --remove-orphans and down act on every container of the
+  # project (as the failed commit's file and the last deploy's name it), so each must be this checkout's.
+  local project projects rows cid dir
+  projects=$(docker compose config 2>/dev/null | sed -n 's/^name: //p' | head -n 1) || projects=""
+  projects+=" $(git show "$base:docker-compose.yml" | docker compose --project-directory "$APP_DIR" -f - config 2>/dev/null | sed -n 's/^name: //p' | head -n 1)"
+  for project in $projects; do
+    if ! rows=$(docker ps -a --filter "label=com.docker.compose.project=$project" \
+        --format '{{.ID}} {{.Label "com.docker.compose.project.working_dir"}}'); then
+      echo "cannot list containers; nothing was changed" >&2; exit 1
+    fi
+    while read -r cid dir; do
+      [ -n "$cid" ] || continue
+      if [ -z "$dir" ] || [ "$(realpath -m "$dir")" != "$(realpath "$APP_DIR")" ]; then
+        echo "Compose project $project has container $cid of ${dir:-an unknown directory}, not this site; nothing was changed" >&2; exit 3
+      fi
+    done <<< "$rows"
+  done
   # From here on this rollback counts: new generation now, and again on exit (see bump_generation).
   GEN_PATH="$APP_DIR/.rollback-generation"
   bump_generation
