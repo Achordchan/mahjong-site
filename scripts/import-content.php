@@ -133,6 +133,9 @@ foreach ($tg_do('posts') ? glob('/content/posts/*.json') : [] as $file) {
     $slug = basename($file, '.json');
     $html = "/content/posts/$slug.html";
     if (is_array($d) && (!is_string($d['title'] ?? null) || trim($d['title']) === '')) { tg_warn("skip post $slug: missing title"); continue; }
+    if (is_array($d) && !empty($d['image']) && (!is_string($d['image']) || !is_file("/content/posts/{$d['image']}"))) {
+        tg_warn("skip post $slug: image file content/posts/" . (is_string($d['image']) ? $d['image'] : '?') . " not found"); continue;
+    }
     if (!is_array($d) || !is_file($html)) { tg_warn("skip post $slug: invalid JSON or missing $slug.html"); continue; }
     $existing = get_posts(['name' => $slug, 'post_type' => 'post', 'post_status' => 'any', 'numberposts' => 1]);
     $cat_id = 0;
@@ -222,9 +225,11 @@ if ($tg_do('products')) {
         // SKUs are how records find their WooCommerce products, so each must be unique across products and
         // variations; the category must already exist (the categories section runs before this one).
         if ($problem === '') {
+            // Compared case-insensitively, like the database's utf8mb4_unicode_ci lookup.
             foreach (array_merge([$d['sku']], array_column($d['variations'] ?? [], 'sku')) as $sku) {
-                if (isset($seen[$sku])) { $problem = "duplicate SKU $sku (also in {$seen[$sku]})"; break; }
-                $seen[$sku] = $d['sku'];
+                $key = mb_strtolower(trim($sku));
+                if (isset($seen[$key])) { $problem = "duplicate SKU $sku (also in {$seen[$key]})"; break; }
+                $seen[$key] = $d['sku'];
             }
         }
         if ($problem === '' && !get_term_by('slug', $d['category'], 'product_cat')) $problem = "category {$d['category']} does not exist";

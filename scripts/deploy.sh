@@ -151,22 +151,29 @@ else
   log "no content changes to import"
 fi
 
-# Healthy = curl completed the whole response (exit 0) and the status was 200.
-i=0; ok=no; code=000
-while [ $i -lt 12 ]; do
-  if code=$(curl -s --connect-timeout 5 --max-time 20 -o /dev/null -w '%{http_code}' -H 'Host: tilegather.com' -H 'X-Forwarded-Proto: https' "http://127.0.0.1:${BIND_PORT:-38090}/") \
-     && [ "$code" = 200 ]; then ok=yes; break; fi
-  i=$((i + 1)); sleep 5
-done
+# Healthy = for each of these pages (the same ones the workflow then checks over HTTPS), curl completed the whole
+# response (exit 0) with HTTP 200. Only then is the deploy recorded as successful.
+check_page() {
+  local path=$1 i=0 code=000
+  while [ $i -lt 12 ]; do
+    if code=$(curl -s --connect-timeout 5 --max-time 20 -o /dev/null -w '%{http_code}' -H 'Host: tilegather.com' -H 'X-Forwarded-Proto: https' "http://127.0.0.1:${BIND_PORT:-38090}$path") \
+       && [ "$code" = 200 ]; then return 0; fi
+    i=$((i + 1)); sleep 5
+  done
+  log "page $path: last status $code"
+  return 1
+}
+ok=yes
+for path in / /shop/ /guides/; do check_page "$path" || { ok=no; break; }; done
 if [ "$ok" != yes ]; then
   # Roll back to the last successful deploy (not the checkout's previous commit, which may itself be a failed one),
   # recreating the containers whose single-file config mounts would otherwise keep the bad file.
   ROLLBACK="cd $APP_DIR && git reset --hard $BASE && docker compose up -d && docker compose up -d --force-recreate --no-deps caddy wordpress"
-  log "ERROR: home page check failed (last status $code). Roll back the code with: $ROLLBACK"
+  log "ERROR: page check failed. Roll back the code with: $ROLLBACK"
   log "Database from before this change (kept until a deploy succeeds): $APP_DIR/$ROLLBACK_DUMP"
   exit 1
 fi
 echo "$NEW" > .deployed-commit.tmp
 mv .deployed-commit.tmp .deployed-commit
 rm -f .deploy-pending .rollback-dump
-log "deployed $(git log -1 --format='%h %s') (home page 200)"
+log "deployed $(git log -1 --format='%h %s') (/, /shop/, /guides/ return 200)"
