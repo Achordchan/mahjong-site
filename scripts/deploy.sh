@@ -148,8 +148,12 @@ done
 # Paths reserved for the server whatever any .gitignore says: .env (but .env.example), backups/ and the deploy,
 # rollback and check state files. A commit that tracks one of them is refused before anything changes, before the
 # commit is even checked out for the Compose check (a .gitignore that stopped ignoring them would not stop this).
-NEW_TREE=$(git ls-tree -r --name-only "$NEW")
-RESERVED=$(printf '%s\n' "$NEW_TREE" | grep -Ex '\.env|backups/.*|\.deploy\.lock|\.(deployed-commit|deploy-pending|deploy-attempt|rollback-dump|rollback-generation|restore-in-progress)(\.tmp)?|\.compose-check\..*' || true)
+# Each name is refused as a path and as a directory prefix (.restore-in-progress/README would make the marker exist);
+# the tree is read NUL-delimited so Git's filename quoting cannot hide a name.
+RESERVED=$(git ls-tree -r -z --name-only "$NEW" \
+  | { grep -zEx '(\.env|backups|\.deploy\.lock|\.(deployed-commit|deploy-pending|deploy-attempt|rollback-dump|rollback-generation|restore-in-progress)(\.tmp)?|\.compose-check\.[^/]*)(/.*)?' || true; } \
+  | tr '\0' ' ')
+RESERVED=${RESERVED% }
 if [ -n "$RESERVED" ]; then
   log "ERROR: ${NEW:0:7} tracks paths reserved for the server: $(echo $RESERVED); nothing was changed."; exit 1
 fi
@@ -187,6 +191,7 @@ CHECK_PARENT=$(mktemp -d "$APP_DIR/.compose-check.XXXXXX")
 CHECK_DIR=$CHECK_PARENT/$(basename "$APP_DIR")
 if ! { mkdir "$CHECK_DIR" && GIT_INDEX_FILE="$CHECK_PARENT/index" git read-tree "$NEW" \
        && GIT_INDEX_FILE="$CHECK_PARENT/index" git checkout-index -a --prefix="$CHECK_DIR/" \
+       && [ ! -e "$CHECK_DIR/.env" ] && [ ! -L "$CHECK_DIR/.env" ] \
        && cp -p --remove-destination .env "$CHECK_DIR/.env"; }; then
   rm -rf "$CHECK_PARENT"; log "ERROR: could not check out ${NEW:0:7} to check its Compose file; nothing was changed."; exit 1
 fi
