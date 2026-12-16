@@ -2,6 +2,7 @@
 # Nightly backup: database dump + uploads, keeps 14 days. Run from the repo directory on the server.
 # Cron example: 30 3 * * * cd /opt/tilegather && sh scripts/backup.sh >> backups/backup.log 2>&1
 set -eu
+umask 077
 cd "$(dirname "$0")/.."
 . ./.env
 mkdir -p backups

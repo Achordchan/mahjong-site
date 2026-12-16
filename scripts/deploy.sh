@@ -1,22 +1,39 @@
 #!/bin/bash
 # Server-side deploy for Tilegather: back up the database, fast-forward /opt/tilegather to origin/main,
-# restart changed containers, re-run the idempotent WordPress setup and the content import, then health-check.
+# apply only what the new commits change, then health-check.
 #
 # GitHub Actions reaches this through a dedicated SSH key whose authorized_keys line forces this command, so
 # that key can run nothing else. The forced command points at an installed copy outside the repo
 # (/usr/local/sbin/tilegather-deploy): pulling a new version of this file does not change what the key may run.
 # Install or update the copy by hand: install -m 755 /opt/tilegather/scripts/deploy.sh /usr/local/sbin/tilegather-deploy
 #
+# Trust boundary: this runs as root and applies the repository's docker-compose.yml, so whoever can push to main
+# controls the server. Only the owner can push to main; keep it that way (see docs/deploy.md).
+#
+# What runs, decided by the files changed between the old and new commit:
+#   content/categories|pages|posts|products  -> import-content.php for those sections only
+#   scripts/import-content.php                -> import every section
+#   scripts/setup-wordpress.sh                -> re-run setup (it resets shipping, plugins and store settings to
+#                                                the repository's values, so it never runs on an unrelated push)
+#   caddy/*, php/*                             -> recreate the caddy / wordpress container (single-file bind mounts
+#                                                keep the old file until the container is recreated)
+#   anything else (theme, mu-plugins)          -> nothing extra: they are bind-mounted directories
+# "deploy <sha> full" (a manual run with full sync) runs setup and every import section.
+#
 # It never touches other sites, host nginx, the .env file, blog_public or the coming-soon switch.
 set -euo pipefail
 APP_DIR=/opt/tilegather
 BRANCH=main
-LOCK=/tmp/tilegather-deploy.lock
+KEEP_BACKUPS=10
 
-exec 9>"$LOCK"
-if ! flock -n 9; then echo "another deploy is running"; exit 75; fi
+# The SSH client's command text arrives here; accept only "deploy [<sha>] [full]".
+REQ=${SSH_ORIGINAL_COMMAND:-deploy}
+if ! [[ $REQ =~ ^deploy(\ [0-9a-f]{7,40})?(\ full)?$ ]]; then echo "refused: $REQ"; exit 64; fi
+FULL=no; [[ $REQ == *" full" ]] && FULL=yes
 
 cd "$APP_DIR"
+exec 9>"$APP_DIR/.deploy.lock"
+if ! flock -n 9; then echo "another deploy is running"; exit 75; fi
 . ./.env
 log() { echo "[$(date -u +%H:%M:%S)] $*"; }
 
@@ -27,22 +44,59 @@ fi
 OLD=$(git rev-parse HEAD)
 git fetch --quiet origin "$BRANCH"
 NEW=$(git rev-parse FETCH_HEAD)
-log "server at ${OLD:0:7}, origin/$BRANCH at ${NEW:0:7}"
+log "server at ${OLD:0:7}, origin/$BRANCH at ${NEW:0:7}, full sync: $FULL"
+if ! git merge-base --is-ancestor "$OLD" "$NEW"; then
+  log "ERROR: the server's commit ${OLD:0:7} is not in origin/$BRANCH (history was rewritten or main was reset)."
+  log "Nothing was changed. Reconcile by hand on the server after checking what differs."
+  exit 1
+fi
 
-mkdir -p backups
-TS=$(date +%Y%m%d-%H%M%S)
-docker compose exec -T db mariadb-dump -u"$DB_USER" -p"$DB_PASSWORD" --single-transaction --quick "$DB_NAME" \
-  | gzip > "backups/db-predeploy-$TS.sql.gz"
-log "database backup backups/db-predeploy-$TS.sql.gz"
-# Keep only the newest KEEP pre-deploy dumps so frequent deploys cannot fill the disk
+# Backups hold customer data: readable by root only.
+(
+  umask 077
+  mkdir -p backups && chmod 700 backups
+  TS=$(date +%Y%m%d-%H%M%S)
+  docker compose exec -T db mariadb-dump -u"$DB_USER" -p"$DB_PASSWORD" --single-transaction --quick "$DB_NAME" \
+    | gzip > "backups/db-predeploy-$TS.sql.gz"
+  log "database backup backups/db-predeploy-$TS.sql.gz"
+)
+# Keep only the newest KEEP_BACKUPS pre-deploy dumps so frequent deploys cannot fill the disk
 # (the nightly scripts/backup.sh keeps its own copies for 14 days).
-KEEP=10
-ls -1t backups/db-predeploy-*.sql.gz 2>/dev/null | tail -n +$((KEEP + 1)) | xargs -r rm -f
+ls -1t backups/db-predeploy-*.sql.gz 2>/dev/null | tail -n +$((KEEP_BACKUPS + 1)) | xargs -r rm -f
 
-git merge --ff-only --quiet FETCH_HEAD
+CHANGED=$(git diff --name-only "$OLD" "$NEW")
+git merge --ff-only --quiet "$NEW"
+if [ "$(git rev-parse HEAD)" != "$NEW" ]; then log "ERROR: checkout is not at ${NEW:0:7} after the update"; exit 1; fi
+
+changed() { grep -qE "$1" <<<"$CHANGED"; }
+RECREATE=()
+if changed '^caddy/'; then RECREATE+=(caddy); fi
+if changed '^php/'; then RECREATE+=(wordpress); fi
 docker compose up -d 2>&1 | tail -n 20
-docker compose --profile tools run --rm -T wpcli sh /scripts/setup-wordpress.sh 2>&1 | tail -n 20
-docker compose --profile tools run --rm -T wpcli wp eval-file /scripts/import-content.php 2>&1 | tail -n 40
+if [ ${#RECREATE[@]} -gt 0 ]; then
+  log "recreating ${RECREATE[*]} (mounted config changed)"
+  docker compose up -d --force-recreate --no-deps "${RECREATE[@]}" 2>&1 | tail -n 20
+fi
+
+if [ "$FULL" = yes ] || changed '^scripts/setup-wordpress\.sh$'; then
+  log "running setup-wordpress.sh"
+  docker compose --profile tools run --rm -T wpcli sh /scripts/setup-wordpress.sh 2>&1 | tail -n 20
+fi
+
+SECTIONS=()
+if [ "$FULL" = yes ] || changed '^scripts/import-content\.php$'; then
+  SECTIONS=(categories pages posts products)
+else
+  for s in categories pages posts products; do
+    if changed "^content/$s/"; then SECTIONS+=("$s"); fi
+  done
+fi
+if [ ${#SECTIONS[@]} -gt 0 ]; then
+  log "importing content: ${SECTIONS[*]}"
+  docker compose --profile tools run --rm -T wpcli wp eval-file /scripts/import-content.php "${SECTIONS[@]}" 2>&1 | tail -n 40
+else
+  log "no content changes to import"
+fi
 
 i=0; code=000
 while [ $i -lt 12 ]; do

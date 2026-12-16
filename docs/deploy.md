@@ -27,11 +27,28 @@ sites behind the host nginx. Rules: add only, never modify existing sites or con
 
 Every push to `main` (a merged pull request) runs `.github/workflows/deploy.yml`. It SSHes to the server with a
 deploy-only key, and the server runs `/usr/local/sbin/tilegather-deploy` (an installed copy of `scripts/deploy.sh`):
-database backup to `backups/db-predeploy-*.sql.gz` (only the newest 10 are kept), `git merge --ff-only` to origin/main, `docker compose up -d`,
-`setup-wordpress.sh`, `import-content.php`, then a home-page check. The workflow then checks `/`, `/shop/` and
-`/guides/` over HTTPS. It can also be run by hand: Actions > Deploy > Run workflow.
+database backup to `backups/db-predeploy-*.sql.gz` (root-only, only the newest 10 are kept), `git merge --ff-only`
+to origin/main (it stops without changing anything if the server's commit is not in main), `docker compose up -d`,
+then only what the changed files need:
 
-Merging to `main` is therefore the go-live step: merge only what should be on the live site.
+| Changed | Runs |
+| --- | --- |
+| `content/<section>/` | `import-content.php <section>` (categories, pages, posts, products) |
+| `scripts/import-content.php` | every import section |
+| `scripts/setup-wordpress.sh` | `setup-wordpress.sh` |
+| `caddy/`, `php/` | recreate the caddy / wordpress container |
+| theme, mu-plugins | nothing extra (bind-mounted directories) |
+
+A theme-only push therefore never touches products, prices, shipping or plugin settings. When a section is
+imported, the repository wins for the items it lists (names, prices, publish status, variations); existing stock
+status is kept. The workflow then checks `/`, `/shop/` and `/guides/` over HTTPS.
+
+Manual run: Actions > Deploy > Run workflow on `main`. Tick "full sync" to also run `setup-wordpress.sh` and every
+import section (this resets shipping and store settings to the repository's values).
+
+Merging to `main` is therefore the go-live step: merge only what should be on the live site. The deploy runs as
+root and applies the repository's `docker-compose.yml`, so push access to `main` is the server's security
+boundary: keep the repository owner as the only person who can push or merge.
 
 ### One-time setup (on the server, as root)
 
@@ -39,19 +56,25 @@ Merging to `main` is therefore the go-live step: merge only what should be on th
 install -m 755 /opt/tilegather/scripts/deploy.sh /usr/local/sbin/tilegather-deploy
 ssh-keygen -t ed25519 -N '' -C 'github-actions-tilegather-deploy' -f /root/.ssh/tilegather_deploy
 echo "restrict,command=\"/usr/local/sbin/tilegather-deploy\" $(cat /root/.ssh/tilegather_deploy.pub)" >> /root/.ssh/authorized_keys
-ssh-keyscan -p <port> <server-ip>     # output = DEPLOY_KNOWN_HOSTS (or copy /etc/ssh/ssh_host_*_key.pub lines as "<ip> <key>")
+# DEPLOY_KNOWN_HOSTS, read from the server's own host key (not from a network scan):
+echo "<server-ip> $(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)"          # SSH on port 22
+echo "[<server-ip>]:<port> $(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)" # any other port
 ```
 
-Then add the repository secrets listed at the top of the workflow (`DEPLOY_SSH_KEY` = contents of
-`/root/.ssh/tilegather_deploy`), and delete the private key file from the server.
-`restrict` turns off port forwarding, agent forwarding and terminals; `command=` makes the key run only the deploy.
-To revoke: delete that line from `/root/.ssh/authorized_keys`.
+Then in GitHub: Settings > Environments > New environment `production`, set "Deployment branches and tags" to
+"Selected branches" with `main` only, and add these environment secrets: `DEPLOY_SSH_KEY` (contents of
+`/root/.ssh/tilegather_deploy`), `DEPLOY_HOST`, `DEPLOY_USER` (`root`), `DEPLOY_PORT` (if not 22),
+`DEPLOY_KNOWN_HOSTS`. Delete the private key file from the server afterwards.
+
+`restrict` turns off port forwarding, agent forwarding and terminals; `command=` makes the key run only the deploy,
+which accepts nothing but `deploy [<sha>] [full]`. To revoke: delete that line from `/root/.ssh/authorized_keys`.
 When `scripts/deploy.sh` changes, re-run the `install` line by hand (the key keeps running the old copy until then).
 
 ### Manual update
 
-`sudo /usr/local/sbin/tilegather-deploy` (or `cd /opt/tilegather && git pull && docker compose up -d`;
-theme and mu-plugins are bind-mounted, so a pull is enough for PHP/CSS changes; opcache picks them up within 60 s).
+`sudo /usr/local/sbin/tilegather-deploy`, or `sudo SSH_ORIGINAL_COMMAND='deploy full' /usr/local/sbin/tilegather-deploy`
+for a full sync. Without the script: `cd /opt/tilegather && git pull && docker compose up -d` (theme and mu-plugins
+are bind-mounted, so a pull is enough for PHP/CSS changes; opcache picks them up within 60 s).
 
 ## Rollback
 

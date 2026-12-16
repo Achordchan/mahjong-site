@@ -4,9 +4,18 @@
  * Run: docker compose --profile tools run --rm wpcli wp eval-file /scripts/import-content.php
  * JSON keys: slug, name, seo_title, meta_description, intro, parent (optional slug).
  * Also imports pages (/content/pages) and guide posts (/content/posts).
+ * Sections: pass any of categories pages posts products as arguments to import only those
+ * (scripts/deploy.sh passes the sections whose content changed); no arguments imports everything.
+ * The repository is the source of truth for what it imports: a section's import overwrites admin edits to the
+ * same items (product names, prices, publish status, variations). Existing stock status is kept.
  */
+$tg_sections = !empty($args) ? $args : ['categories', 'pages', 'posts', 'products'];
+foreach ($tg_sections as $s) {
+    if (!in_array($s, ['categories', 'pages', 'posts', 'products'], true)) WP_CLI::error("unknown section $s");
+}
+$tg_do = function ($s) use ($tg_sections) { return in_array($s, $tg_sections, true); };
 $dir = '/content/categories';
-foreach (glob("$dir/*.json") as $file) {
+foreach ($tg_do('categories') ? glob("$dir/*.json") : [] as $file) {
     $d = json_decode(file_get_contents($file), true);
     if (!$d || empty($d['slug'])) { WP_CLI::warning("skip $file"); continue; }
     $parent = 0;
@@ -28,7 +37,7 @@ foreach (glob("$dir/*.json") as $file) {
     WP_CLI::success("{$d['slug']} (#$id)");
 }
 // Pages: /content/pages/<slug>.html replaces the content of the page with that slug.
-foreach (glob('/content/pages/*.html') as $file) {
+foreach ($tg_do('pages') ? glob('/content/pages/*.html') : [] as $file) {
     $slug = basename($file, '.html');
     $page = get_page_by_path($slug);
     if (!$page) { WP_CLI::warning("no page /$slug/"); continue; }
@@ -36,7 +45,7 @@ foreach (glob('/content/pages/*.html') as $file) {
     WP_CLI::success("page /$slug/");
 }
 // Page SEO: /content/pages/meta.json maps a page slug (also home, guides, shop) to its Yoast title and description.
-$page_meta = json_decode((string) @file_get_contents('/content/pages/meta.json'), true) ?: [];
+$page_meta = $tg_do('pages') ? (json_decode((string) @file_get_contents('/content/pages/meta.json'), true) ?: []) : [];
 foreach ($page_meta as $slug => $m) {
     $page = get_page_by_path($slug);
     if (!$page) { WP_CLI::warning("no page /$slug/ for meta"); continue; }
@@ -47,7 +56,7 @@ foreach ($page_meta as $slug => $m) {
 // Posts: /content/posts/<slug>.json (title, excerpt, seo_title, meta_description, category, image, image_alt, date)
 // plus <slug>.html (post body). Creates or updates the post with that slug and publishes it.
 kses_remove_filters(); // posts carry inline SVG charts; content comes from this repo only.
-foreach (glob('/content/posts/*.json') as $file) {
+foreach ($tg_do('posts') ? glob('/content/posts/*.json') : [] as $file) {
     $d = json_decode(file_get_contents($file), true);
     $slug = basename($file, '.json');
     $html = "/content/posts/$slug.html";
@@ -127,7 +136,7 @@ function tg_attachment_by_file($file) {
     return (int) $id;
 }
 $pfile = '/content/products/products.json';
-if (is_file($pfile) && function_exists('wc_get_product')) {
+if ($tg_do('products') && is_file($pfile) && function_exists('wc_get_product')) {
     foreach (json_decode(file_get_contents($pfile), true) as $d) {
         $id = wc_get_product_id_by_sku($d['sku']);
         $variable = !empty($d['variations']);
@@ -173,7 +182,7 @@ if (is_file($pfile) && function_exists('wc_get_product')) {
         $gallery = [];
         foreach ($d['gallery'] as $g) { $gid = tg_attachment_by_file($g); if ($gid) $gallery[] = $gid; else $missing[] = $g; }
         $product->set_gallery_image_ids($gallery);
-        if (!$variable) { $product->set_regular_price($d['price']); $product->set_stock_status('instock'); }
+        if (!$variable) { $product->set_regular_price($d['price']); if (!$id) $product->set_stock_status('instock'); }
         else {
             // One attribute ("attribute" + variations[].option) or several
             // ("attributes": [names] + variations[].attrs: {name: value}).
@@ -210,7 +219,7 @@ if (is_file($pfile) && function_exists('wc_get_product')) {
                 $var->set_regular_price($v['price'] ?? $d['price']);
                 $var->set_weight($v['weight'] ?? '');
                 $var->set_description($v['note'] ?? '');
-                $var->set_stock_status('instock');
+                if (!$vid) $var->set_stock_status('instock');
                 $var->set_manage_stock(false);
                 $var->set_status('publish');
                 $vimg = !empty($v['image']) ? tg_attachment_by_file($v['image']) : 0;
@@ -239,7 +248,7 @@ if (is_file($pfile) && function_exists('wc_get_product')) {
 }
 delete_transient('tg_top_cat_slugs');
 // Image alt text: /content/products/image-alts.json maps a media file name to its alt text.
-$alts = json_decode((string) @file_get_contents('/content/products/image-alts.json'), true) ?: [];
+$alts = $tg_do('products') ? (json_decode((string) @file_get_contents('/content/products/image-alts.json'), true) ?: []) : [];
 foreach ($alts as $file => $alt) {
     $aid = tg_attachment_by_file($file);
     if ($aid) update_post_meta($aid, '_wp_attachment_image_alt', $alt);
