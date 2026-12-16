@@ -280,12 +280,17 @@ if ($tg_do('products')) {
     if (!is_file($pfile)) WP_CLI::error("products section requested but $pfile is missing");
     $failures_before = $GLOBALS['tg_failures'];
     $products = tg_json($pfile);
-    if (!array_is_list($products)) { tg_warn("$pfile must be a JSON list of products"); $products = []; }
+    // Decoded again without converting objects, because {} and [] both become an empty PHP array: the catalog
+    // must be a JSON array, and so must any non-null "variations".
+    $raw = json_decode(file_get_contents($pfile));
+    if ($GLOBALS['tg_failures'] === $failures_before && !is_array($raw)) { tg_warn("$pfile must be a JSON list of products"); $products = []; }
     $catalog_read = $GLOBALS['tg_failures'] === $failures_before; // false: invalid JSON or not a list
     // Validate the whole catalog first; one bad record stops the products section before anything is saved.
     $bad = 0; $seen = [];
     foreach ($products as $i => $d) {
         $problem = tg_product_problem($d, '/content/products');
+        $rv = is_object($raw[$i] ?? null) ? ($raw[$i]->variations ?? null) : null;
+        if ($problem === '' && $rv !== null && !is_array($rv)) $problem = 'variations must be a list';
         // SKUs are how records find their WooCommerce products, so each must be unique across products and
         // variations; the category must already exist (the categories section runs before this one).
         if ($problem === '') {
