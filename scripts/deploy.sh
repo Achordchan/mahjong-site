@@ -298,6 +298,12 @@ for line in escapes:
 for vol in sorted(set(live_defs) & set(new_defs)):
     if live_defs[vol] != new_defs[vol]:
         print(f"volume {vol} would change its definition (driver, options, labels or external);")
+# A new volume is a plain local one: a driver, driver options (say a bind of a host directory) or external could make
+# Compose mount storage outside this site, which this server shares with other applications.
+for vol in sorted(set(new_defs) - set(live_defs)):
+    extra = sorted(set(new_defs[vol]) - {"labels"})
+    if extra:
+        print(f"new volume {vol} sets {', '.join(extra)} (only plain named volumes may be added);")
 for (name, target), src in sorted(new_binds.items()):
     rel = os.path.relpath(src, root)
     k = kind(src)
@@ -489,7 +495,8 @@ log "to apply: $(tr '\n' ' ' < .deploy-pending)"
 # Setup and imports run the commit's own scripts. A commit from before this runner (say a revert past it after a
 # failed deploy, with the failed attempt's setup and imports still pending) has versions that deleted files on a live
 # site or imported without reporting failures: never run those automatically. See Rollback in docs/deploy.md.
-contract_ok() { git show "$NEW:$1" | grep -q 'tilegather-deploy-contract: 1$'; }
+# grep reads to the end (no -q), so git show never dies of SIGPIPE under pipefail on a large script.
+contract_ok() { git show "$NEW:$1" | grep 'tilegather-deploy-contract: 1$' >/dev/null; }
 if { has setup && ! contract_ok scripts/setup-wordpress.sh; } \
     || { grep -q '^import:' .deploy-pending && ! contract_ok scripts/import-content.php; }; then
   log "ERROR: ${NEW:0:7} has setup or import scripts from before this deploy runner, and steps are pending for them"

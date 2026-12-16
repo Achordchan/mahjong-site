@@ -253,9 +253,16 @@ print("\n".join(sorted({(vols.get(v["source"]) or {}).get("name") or v["source"]
       # Orders can arrive until the site is offline, also between a person's check and this point, and a retry
       # from stopping may follow a long outage: now that nothing can write any more, a person confirms the loss.
       local when answer=""
-      when=$(date -r "$dump" '+%Y-%m-%d %H:%M %Z')
-      echo "The site is offline and the database untouched. Restoring replaces it with its state at $when ($dump):"
-      echo "every order, customer and edit since then is lost. Check them now (the database still holds them)."
+      # The dump's snapshot is taken when it starts; deploy.sh names it after that moment (server time), which the
+      # file's modification time (its end) is not: writes during a long dump are not in it.
+      if [[ $(basename "$dump") =~ ^predeploy-([0-9]{4})([0-9]{2})([0-9]{2})-([0-9]{2})([0-9]{2})([0-9]{2})- ]]; then
+        when="${BASH_REMATCH[1]}-${BASH_REMATCH[2]}-${BASH_REMATCH[3]} ${BASH_REMATCH[4]}:${BASH_REMATCH[5]}:${BASH_REMATCH[6]} $(date +%Z)"
+      else
+        when="an unknown time (check from before the failed deploy started)"
+      fi
+      echo "The site is offline and the database untouched. Restoring replaces it with the backup $dump, which"
+      echo "started at $when: every order, customer and edit from that time on is lost. Check them now (the"
+      echo "database still holds them)."
       echo "Type restore to go on; anything else stops here, the site staying offline (bring it back without"
       echo "restoring: $0 code)."
       read -r answer || true

@@ -140,7 +140,8 @@ Before touching anything, a deploy checks the incoming commit and stops if it: t
 `backups/`, the deploy, rollback and migration state files), adds another Compose file, has a `docker-compose.yml`
 that Compose rejects with that commit's files and the server's `.env`, changes the Compose project name, points a live
 named-volume mount (database, WordPress files, Caddy certificates) at another volume or changes the definition
-(driver, options) of a live volume, or drops, moves or changes the kind of a live bind mount (wpcli's `/scripts` and
+(driver, options) of a live volume, adds a volume that is not a plain local one (a driver, driver options such as a
+bind of a host directory, or external), or drops, moves or changes the kind of a live bind mount (wpcli's `/scripts` and
 `/content`, theme, mu-plugins, PHP and Caddy configuration), or adds a new mount beneath a live one (say under
 `/content` or `/var/www/html`). Bind sources are compared as the kernel resolves them: a source outside the checkout,
 written that way or reached through a symlink, is refused (the stack mounts nothing of the other applications), and a
@@ -273,7 +274,8 @@ without it), as root:
   (`redis-cli FLUSHALL` in its own container, which must answer `OK`), then the site is started and `/`, `/shop/`, `/guides/` must load completely with 200. Progress
   is kept in `.restore-in-progress`: while it exists, automatic deploys refuse to run. It says `stopping` until no
   container started from the checkout is left running and a person has typed `restore` at the prompt (the site is
-  offline by then, so nothing written before can be missed; anything else stops there with the site offline and the
+  offline by then, so nothing written before can be missed; the prompt gives the time the backup started, from its
+file name, since writes made during the dump are not in it; anything else stops there with the site offline and the
   database untouched), then `started`. A run interrupted at `stopping` has not
   touched the database, but the site may have taken orders in between: the next run says so, and `full` then takes
   the site offline again and restores the dump over those orders too (check first, as for the first run), while
@@ -312,5 +314,7 @@ So if the first deploy of the runner fails and `main` is reverted to a commit fr
 are pending, the deploy refuses before changing anything in production. Prefer fixing forward (a new commit on top of
 the runner). If the revert is really wanted: on the server run `tilegather-rollback code` (or `full`, which also
 restores the database), then remove `/opt/tilegather/.deploy-pending` (the failed attempt's steps, which the old
-scripts must not replay) and run the deploy workflow again: the reverted commit then has nothing to set up or import.
+scripts must not replay) and deploy on the server with `sudo /usr/local/sbin/tilegather-deploy` (it fetches the
+current `main`; the revert also removed the workflow, and re-running an old workflow run asks for a superseded
+commit): the reverted commit then has nothing to set up or import.
 Once the runner has deployed successfully, a revert past it changes those scripts and is always refused: fix forward.
