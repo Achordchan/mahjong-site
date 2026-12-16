@@ -47,8 +47,8 @@ trap 'rm -f "${TMPFILES[@]}"' EXIT
 # - mounts that shared one storage (the WordPress files volume in wordpress, wpcli and caddy, the theme…) still share
 #   one, with named volumes compared by resolved name and subpath and binds by real path (read-only modes may differ);
 # - storage that was separate stays separate: a mount that moves goes to a volume the last deploy did not use, and
-#   never to the same volume as a mount whose storage was another volume or bind, nor to the same volume and subpath as
-#   a mount whose storage was another subpath;
+#   never to the same volume as a mount whose storage was another volume or bind, and a volume moves whole, each
+#   mount keeping its subpath (so storages that did not overlap still do not);
 # - nothing new is mounted beneath another mount (a volume at /content/posts or wp-content/plugins, a tmpfs, a config
 #   or secret), which would hide what deploys write or what the services share.
 STACK_CHECK='
@@ -111,6 +111,8 @@ for svc, mounts in old.items():
             continue
         if n[1] in old_names:
             bad.append("%s %s moves to volume %s, which the last deploy already uses; data moves to a new volume" % (svc, t, n[1]))
+        if i[0] == "volume" and n[2] != i[2]:
+            bad.append("%s %s moves from subpath /%s to /%s; a volume moves whole, subpaths stay" % (svc, t, i[2], n[2]))
         moved.setdefault(n[1], set()).add(i[1] if i[0] == "volume" else i)
         moved.setdefault(n, set()).add(i)
 for dest, sources in moved.items():
@@ -219,7 +221,8 @@ this_site() { [ -n "$2" ] && [ "$(realpath -m "$2")" = "$(realpath "$APP_DIR")" 
 #   up --remove-orphans, then never touches another application);
 # - every volume it or the last deploy names that exists is used by no container outside this checkout, whatever its
 #   labels;
-# - a volume of the last deploy exists and belongs to the old or new project; any other volume is a destination of this
+# - a volume the last deploy's services mount exists; one of the last deploy that exists belongs to the old or new
+#   project; any other volume is a destination of this
 #   migration, which this script creates itself with the label tilegather.migration=<backup id>: before that, such a
 #   volume may exist only with this migration's label (a retry), and after the shell it must exist with it.
 owned_check() {
@@ -243,9 +246,9 @@ owned_check() {
   while read -r vol; do
     [ -n "$vol" ] || continue
     if ! grep -Fxq -- "$vol" <<< "$names"; then
-      ! grep -Fxq -- "$vol" <<< "$OLD_VOLUMES" \
+      ! grep -Fxq -- "$vol" <<< "$OLD_SOURCES" \
         || { echo "volume $vol of the last deploy is missing (the copy's source and the fallback); check by hand"; return 1; }
-      [ "$2" = before ] || { echo "volume $vol was not created"; return 1; }
+      grep -Fxq -- "$vol" <<< "$OLD_VOLUMES" || [ "$2" = before ] || { echo "volume $vol was not created"; return 1; }
       continue
     fi
     users=$(docker ps -a --filter "volume=$vol" --format '{{.ID}} {{.Label "com.docker.compose.project.working_dir"}}') \
@@ -335,8 +338,19 @@ miss=$(ports_ok "$CHECK" "$TRIAL" "$PORT") \
 OLD_YML=$(mktemp "$APP_DIR/.compose-check.XXXXXX.yml"); TMPFILES+=("$OLD_YML")
 git show "$BASE:docker-compose.yml" > "$OLD_YML" || stop "cannot read docker-compose.yml of ${BASE:0:7}; this run changed nothing"
 OLD_PROJECT=$(project_of "$OLD_YML") || stop "cannot resolve the Compose project name of ${BASE:0:7}; this run changed nothing"
-OLD_VOLUMES=$(render "$OLD_YML" | python3 -I -c "$VOLUMES_OF" | cut -d' ' -f2) \
+OLD_RENDER=$(mktemp); TMPFILES+=("$OLD_RENDER")
+render "$OLD_YML" > "$OLD_RENDER" && OLD_VOLUMES=$(python3 -I -c "$VOLUMES_OF" < "$OLD_RENDER" | cut -d' ' -f2) \
   || stop "cannot list the volumes of ${BASE:0:7}; this run changed nothing"
+# The volumes the last deploy's running services (those outside any profile) mount: the data that must still exist.
+OLD_SOURCES=$(python3 -I -c '
+import json, sys
+cfg = json.load(sys.stdin); vols = cfg.get("volumes") or {}
+for svc in (cfg.get("services") or {}).values():
+    if not svc.get("profiles"):
+        for v in svc.get("volumes") or []:
+            if v.get("type") == "volume" and v.get("source"):
+                print((vols.get(v["source"]) or {}).get("name") or v["source"])
+' < "$OLD_RENDER" | sort -u) || stop "cannot list the volumes of ${BASE:0:7}; this run changed nothing"
 # The configuration as it will run (BIND_PORT unset, as the public start runs it) is saved here and must be exactly
 # the same after the shell: a change to .env during the copy cannot rename the project or the volumes behind the checks.
 RENDER=$(mktemp); TMPFILES+=("$RENDER")
@@ -349,18 +363,26 @@ DIGEST=$({ render "$OLD_YML" && cat "$RENDER"; } | sha256sum | cut -d' ' -f1) &&
   || stop "the configuration no longer renders as when this migration started (.env changed?); restore it and run $0 $M again"
 # The script creates the new volumes itself (see below) as plain local volumes, so a new volume may set nothing but
 # its name: a driver, driver options or labels in docker-compose.yml would not be honoured, and an external volume
-# would have to exist already, which no destination may.
+# would have to exist already, which no destination may. A volume the last deploy used keeps its definition exactly:
+# Docker cannot change the driver or options of an existing volume, so other backing storage means a new volume.
 miss=$(python3 -I -c '
 import json, sys
-old = set(sys.argv[2].split()); bad = []
-for key, v in (json.load(open(sys.argv[1])).get("volumes") or {}).items():
-    name = v.get("name") or key
-    extra = sorted(k for k, x in v.items() if k != "name" and x not in (None, False, {}, []))
-    if name not in old and extra:
-        bad.append("new volume %s sets %s" % (name, ", ".join(extra)))
+def volumes(path):
+    return {(v.get("name") or k): {x: y for x, y in v.items() if x != "name"}
+            for k, v in (json.load(open(path)).get("volumes") or {}).items()}
+old, new = volumes(sys.argv[2]), volumes(sys.argv[1]); bad = []
+for name, v in sorted(new.items()):
+    if name in old:
+        if v != old[name]:
+            bad.append("volume %s changes its definition (driver, options, labels or external); move the data to a"
+                       " new volume instead" % name)
+    else:
+        extra = sorted(k for k, x in v.items() if x not in (None, False, {}, []))
+        if extra:
+            bad.append("new volume %s sets %s (a new volume may set only its name)" % (name, ", ".join(extra)))
 if bad:
-    print("; ".join(bad) + " (a new volume may set only its name)"); sys.exit(1)
-' "$RENDER" "$OLD_VOLUMES") || stop "${miss:-the new volumes cannot be created}: this run changed nothing"
+    print("; ".join(bad)); sys.exit(1)
+' "$RENDER" "$OLD_RENDER") || stop "${miss:-the new volumes cannot be created}: this run changed nothing"
 miss=$(owned_check "$CHECK" before) || stop "${miss:-ownership check failed}: this run changed nothing"
 NEW_PROJECT=$(project_of "$CHECK") || stop "cannot resolve the Compose project name; this run changed nothing"
 
@@ -421,8 +443,16 @@ if [ "$PHASE" != public ]; then
   # this site, see owned_check; up recreates them), and created empty again. No customer has written to it yet.
   for entry in "${REUSED[@]}"; do
     key=${entry%% *}; vol=${entry#* }
-    ids=$(docker ps -a -q --filter "volume=$vol") || stop "cannot list the containers using volume $vol; run $0 $M again"
-    [ -z "$ids" ] || docker rm $ids >/dev/null || stop "could not remove the stopped containers using volume $vol; run $0 $M again"
+    rows=$(docker ps -a --filter "volume=$vol" --format '{{.ID}} {{.Label "com.docker.compose.project.working_dir"}}') \
+      || stop "cannot list the containers using volume $vol; run $0 $M again"
+    ids=()
+    while read -r cid dir; do
+      [ -n "$cid" ] || continue
+      this_site "$cid" "$dir" || stop "volume $vol is used by container $cid of ${dir:-an unknown directory}, not this site; check by hand"
+      ids+=("$cid")
+    done <<< "$rows"
+    [ ${#ids[@]} -eq 0 ] || docker rm "${ids[@]}" >/dev/null \
+      || stop "could not remove the stopped containers using volume $vol; run $0 $M again"
     docker volume rm "$vol" >/dev/null \
       && docker volume create --label "tilegather.migration=$ID" --label "com.docker.compose.project=$NEW_PROJECT" \
         --label "com.docker.compose.volume=$key" "$vol" >/dev/null \
@@ -551,6 +581,9 @@ render "$APP_DIR/docker-compose.yml" > "$AFTER" \
   && [ "$({ render "$OLD_YML" && cat "$AFTER"; } | sha256sum | cut -d' ' -f1)" = "$DIGEST" ] \
   || stop "the configuration no longer renders as when this migration started (.env changed?): not opened, not recorded. Restore it and run $0 $M again"
 miss=$(owned_check "$APP_DIR/docker-compose.yml" after) || stop "${miss:-ownership check failed}: not opened, not recorded"
+[ "$(git rev-parse HEAD)" = "$M" ] || stop "the checkout moved to $(git rev-parse --short HEAD): not opened, not recorded. Return it to ${M:0:7} and run $0 $M again"
+STATUS=$(git status --porcelain --untracked-files=no) || stop "git status failed: not opened, not recorded"
+[ -z "$STATUS" ] || stop "tracked files changed ($(echo $STATUS)): not opened, not recorded. Undo the changes and run $0 $M again"
 printf '%s\n%s\n%s\npublic\n' "$M" "$ID" "$DIGEST" > .migrate-in-progress.tmp && mv .migrate-in-progress.tmp .migrate-in-progress \
   || stop "could not record the cutover in .migrate-in-progress: not opened, not recorded; the site is down"
 docker compose up -d --remove-orphans || stop "could not open the new configuration on port $PORT: not recorded. It may be live; fix forward"
