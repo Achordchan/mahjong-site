@@ -145,10 +145,11 @@ without it), as root:
   removed from `products.json` is deleted for good, and reverting recreates it with a new ID and default stock
   settings.
 - `tilegather-rollback full`: also restores the dump, so the database comes back exactly as it was. Files in the
-  WordPress volume (plugins, uploads) are not restored, and need not be: on an existing site the only file a deploy
-  can add there is a missing plugin's directory (setup), which WordPress loads only if the database lists it as
-  active, and it never deletes files or touches the Redis drop-in (`object-cache.php`, enabled only at first
-  install), so after the restore WordPress loads exactly the code it loaded before. It undoes orders
+  WordPress volume (plugins, uploads) are not restored, and need not be: on an existing site a deploy only adds
+  files there, a missing plugin's directory (setup), which WordPress loads only if the database lists it as active,
+  and uploaded images (imports), which only the posts that refer to them use. It never deletes files and never
+  touches the Redis drop-in (`object-cache.php`, enabled only at first install), so after the restore WordPress
+  loads exactly the code it loaded before and every file the restored database refers to is there. It undoes orders
   and edits made since the dump was taken, so check first. The site goes offline (the checkout is reset first, then every container of the stack is
   removed with that known-good `docker-compose.yml`, including services only the failed commit defined, and only db
   and redis are started again, so no visitor, admin or WP-Cron can write), once MariaDB reports ready the database is emptied (so tables the
