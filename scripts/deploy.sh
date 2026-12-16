@@ -32,10 +32,20 @@ set -euo pipefail
 APP_DIR=/opt/tilegather
 BRANCH=main
 KEEP_BACKUPS=10
+# Exit codes 64 (request refused), 75 (server busy) and 78 (superseded) tell the workflow "nothing was changed"; 78
+# even counts as success there. Only the explicit exits that set INTENDED_EXIT may return them: any other failure
+# that happens to end with one of these codes (say from setup or the importer) is reported as 1.
+INTENDED_EXIT=""
+exit_code() { local rc=$1; if [ "$rc" != "$INTENDED_EXIT" ]; then case $rc in 64|75|78) rc=1 ;; esac; fi; echo "$rc"; }
+trap 'exit "$(exit_code $?)"' EXIT
+# One fixed container name for every WP-CLI run of a deploy: if a deploy is cut off (SSH session or Compose client
+# killed), its WP-CLI container can keep running without holding the lock. Nothing may start under the lock while
+# such a container still runs.
+WPCLI_NAME=tilegather-deploy-wpcli
 
 # The SSH client's command text arrives here; accept only "deploy [<sha>] [full]".
 REQ=${SSH_ORIGINAL_COMMAND:-deploy}
-if ! [[ $REQ =~ ^deploy(\ [0-9a-f]{7,40})?(\ full)?$ ]]; then echo "refused: $REQ"; exit 64; fi
+if ! [[ $REQ =~ ^deploy(\ [0-9a-f]{7,40})?(\ full)?$ ]]; then echo "refused: $REQ"; INTENDED_EXIT=64; exit 64; fi
 FULL=no; [[ $REQ == *" full" ]] && FULL=yes
 WANT=""; [[ $REQ =~ ^deploy\ ([0-9a-f]{7,40}) ]] && WANT=${BASH_REMATCH[1]}
 
@@ -47,12 +57,22 @@ exec 9>"$APP_DIR/.deploy.lock"
 GEN_BEFORE=$(cat .rollback-generation 2>/dev/null || true)
 # 45 min covers a long preceding deploy (a full sync) plus a nightly backup; runs are not queued anywhere else, so
 # this wait is what lets a push that lands during a slow deploy still deploy afterwards (or find itself superseded).
-if ! flock -w 2700 9; then echo "another deploy, rollback or backup still holds the lock after 45 min; nothing was changed"; exit 75; fi
+if ! flock -w 2700 9; then echo "another deploy, rollback or backup still holds the lock after 45 min; nothing was changed"; INTENDED_EXIT=75; exit 75; fi
 if [ "$(cat .rollback-generation 2>/dev/null || true)" != "$GEN_BEFORE" ]; then
   echo "ERROR: a rollback ran while this deploy was waiting; nothing was changed. Revert the failed commit on main"
   echo "(that push deploys), or re-run this workflow once the cause is fixed."
   exit 1
 fi
+# A WP-CLI container left by an interrupted deploy may still be writing to the database: wait for it.
+wpcli_state=$(docker container inspect -f '{{.State.Status}}' "$WPCLI_NAME" 2>/dev/null || true)
+case "$wpcli_state" in
+  "") ;;
+  running|restarting|paused)
+    echo "ERROR: WP-CLI container $WPCLI_NAME from an interrupted deploy is still $wpcli_state; nothing was changed."
+    echo "Let it finish (docker logs -f $WPCLI_NAME) or stop it (docker stop $WPCLI_NAME), then deploy again."
+    exit 1 ;;
+  *) docker rm "$WPCLI_NAME" >/dev/null ;;   # finished but not removed: clear the name for this deploy
+esac
 . ./.env
 log() { echo "[$(date -u +%H:%M:%S)] $*"; }
 # The public address the health check uses before a deploy counts as successful.
@@ -86,7 +106,7 @@ NEW=$(git rev-parse FETCH_HEAD)
 log "server at ${OLD:0:7}, last deployed ${BASE:0:7}, origin/$BRANCH at ${NEW:0:7}, full sync: $FULL"
 if [ -n "$WANT" ] && [[ $NEW != "$WANT"* ]]; then
   log "superseded: this run is for ${WANT:0:7} but origin/$BRANCH is at ${NEW:0:7}; nothing changed, the newer run deploys it."
-  exit 78
+  INTENDED_EXIT=78; exit 78
 fi
 # A broken docker-compose.yml must never reach the checkout: every later deploy (and its backup) runs Compose
 # from this directory, so it would stay stuck. Validate the new file first, with this directory's .env.
@@ -201,7 +221,7 @@ on_exit() {
   log "Roll back to ${BASE:0:7} on the server with: tilegather-rollback code   (or full, to restore the database too)"
   log "Database from before this change (kept until a deploy succeeds): $APP_DIR/$ROLLBACK_DUMP"
   log "Reverting the commit does not unpublish content it imported; see Rollback in docs/deploy.md."
-  exit "$rc"
+  exit "$(exit_code "$rc")"
 }
 trap on_exit EXIT
 
@@ -230,7 +250,7 @@ DB_CHANGED=no rc=0
 if has setup; then
   log "running setup-wordpress.sh"
   DB_CHANGED=yes
-  docker compose --profile tools run --rm -T wpcli sh /scripts/setup-wordpress.sh 2>&1 || rc=$?
+  docker compose --profile tools run --rm -T --name "$WPCLI_NAME" wpcli sh /scripts/setup-wordpress.sh 2>&1 || rc=$?
 fi
 
 SECTIONS=()
@@ -242,7 +262,7 @@ if [ "$rc" != 0 ]; then
 elif [ ${#SECTIONS[@]} -gt 0 ]; then
   log "importing content: ${SECTIONS[*]}"
   DB_CHANGED=yes
-  docker compose --profile tools run --rm -T wpcli wp eval-file /scripts/import-content.php "${SECTIONS[@]}" 2>&1 || rc=$?
+  docker compose --profile tools run --rm -T --name "$WPCLI_NAME" wpcli wp eval-file /scripts/import-content.php "${SECTIONS[@]}" 2>&1 || rc=$?
 else
   log "no content changes to import"
 fi

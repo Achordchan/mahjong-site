@@ -18,6 +18,15 @@ if ! flock -w 1800 9; then echo "$(date '+%F %T') backup skipped: a deploy or ro
 if [ -e .restore-in-progress ]; then
   echo "$(date '+%F %T') backup skipped: a full database rollback is unfinished ($(cat .restore-in-progress))" >&2; exit 1
 fi
+# A WP-CLI container left by an interrupted deploy (scripts/deploy.sh names them tilegather-deploy-wpcli) may still
+# be writing to the database; nothing may be backed up until it has stopped.
+wpcli_state=$(docker container inspect -f '{{.State.Status}}' tilegather-deploy-wpcli 2>/dev/null || true)
+case "$wpcli_state" in
+  ""|exited|created|dead) ;;
+  *) echo "$(date '+%F %T') backup skipped: WP-CLI container tilegather-deploy-wpcli from an interrupted deploy is still $wpcli_state; no backup tonight." >&2
+     echo "Let it finish (docker logs -f tilegather-deploy-wpcli) or stop it (docker stop tilegather-deploy-wpcli)." >&2
+     exit 1 ;;
+esac
 . ./.env
 mkdir -p backups
 TS=$(date +%Y%m%d-%H%M)

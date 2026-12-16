@@ -48,6 +48,11 @@ After `setup-wordpress.sh` or an import (also a failed one) the site's Redis obj
 (`redis-cli FLUSHALL` in its own container, which must answer `OK`, or the deploy fails): WP-CLI writes straight
 to the database without the storefront's cache settings, so this is what makes new prices and pages show.
 
+Setup and imports run in a WP-CLI container named `tilegather-deploy-wpcli`. If a deploy is cut off while one runs
+(say the SSH session drops), that container can keep writing to the database after the lock is released, so a
+deploy, rollback or nightly backup refuses to start, changing nothing, while it still runs: let it finish
+(`docker logs -f tilegather-deploy-wpcli`) or stop it, then run again.
+
 A theme-only push therefore never touches products, prices, shipping or plugin settings. When a section is
 imported, the repository wins for the items it lists (names, prices, publish status, variations); existing stock
 status is kept. If the importer cannot import an item (bad JSON, missing page, failed save), it lists each one
