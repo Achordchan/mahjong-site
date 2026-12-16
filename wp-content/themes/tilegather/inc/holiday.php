@@ -62,10 +62,10 @@ function tg_holiday_copy(): array {
         ];
     }
     return [
-        'announce'    => 'Gift it for Christmas: <a href="' . esc_url($note) . '" target="_blank" rel="noopener">print a free invitation</a><span class="announce-opt"> to give on the day</span> <span class="announce-star" aria-hidden="true">✦</span> Arrives in January',
+        'announce'    => 'Gift it for Christmas: <a href="' . esc_url($note) . '" target="_blank" rel="noopener">print a free invitation</a><span class="announce-opt"> to give on the day</span> <span class="announce-star" aria-hidden="true">✦</span> January delivery expected',
         'eyebrow'     => 'The Christmas edit',
         'title'       => 'A new year of <em>mahj nights</em>',
-        'lede'        => 'Gift a quiet mat, a printed bag or two-in-one racks. Print a free invitation to give on Christmas Day, and the gift follows in January.',
+        'lede'        => 'Gift a quiet mat, a printed bag or two-in-one racks. Print a free invitation to give on Christmas Day; the gift is expected to arrive in January.',
         'cta'         => 'Shop mahjong gifts',
         'cta_url'     => home_url('/mahjong-gifts/'),
         'cta2'        => 'Print a free invitation',
