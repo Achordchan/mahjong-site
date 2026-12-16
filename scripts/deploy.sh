@@ -195,6 +195,19 @@ if ! { mkdir "$CHECK_DIR" && GIT_INDEX_FILE="$CHECK_PARENT/index" git read-tree 
        && cp -p --remove-destination .env "$CHECK_DIR/.env"; }; then
   rm -rf "$CHECK_PARENT"; log "ERROR: could not check out ${NEW:0:7} to check its Compose file; nothing was changed."; exit 1
 fi
+# The mounts and project name that must be kept are those of the last successful deploy (BASE): after a failed
+# deploy the checkout holds the failed commit, and reverting a mount it added must stay possible. When the checkout
+# is not at BASE, BASE is checked out the same way next to the new commit and used as the reference.
+REF_DIR=$APP_DIR
+if [ "$BASE" != "$OLD" ]; then
+  REF_DIR=$CHECK_PARENT/base/$(basename "$APP_DIR")
+  if ! { mkdir -p "$REF_DIR" && GIT_INDEX_FILE="$CHECK_PARENT/base-index" git read-tree "$BASE" \
+         && GIT_INDEX_FILE="$CHECK_PARENT/base-index" git checkout-index -a --prefix="$REF_DIR/" \
+         && [ ! -e "$REF_DIR/.env" ] && [ ! -L "$REF_DIR/.env" ] \
+         && cp -p --remove-destination .env "$REF_DIR/.env"; }; then
+    rm -rf "$CHECK_PARENT"; log "ERROR: could not check out ${BASE:0:7} to compare with; nothing was changed."; exit 1
+  fi
+fi
 if ! docker compose --project-directory "$CHECK_DIR" -f "$CHECK_DIR/docker-compose.yml" --profile tools --profile '*' \
      config -q; then
   rm -rf "$CHECK_PARENT"; log "ERROR: docker-compose.yml at ${NEW:0:7} is invalid with that commit's files; nothing was changed."; exit 1
@@ -203,10 +216,10 @@ fi
 # file such as php/zz-site.ini), nor that they are of the right kind, and it happily points a service at another
 # named volume. So, for every service including those behind a profile (wpcli, used by setup and imports), the live
 # directory and the new commit's are both rendered and compared mount by mount (service + container target):
-# - every bind mount of the live stack (wpcli's /scripts and /content, the PHP and Caddy configuration…) must still
-#   be there, from the same path of the checkout (the deploy and the importer rely on that layout), and every bind
-#   source inside the new commit's directory must exist there and must still be a file or a directory as the live
-#   mount of the same service and target is;
+# - every bind mount of the live stack as last deployed successfully (wpcli's /scripts and /content, the PHP and
+#   Caddy configuration…) must still be there, from the same path of the checkout (the deploy and the importer rely
+#   on that layout), and every bind source inside the new commit's directory must exist there and must still be a
+#   file or a directory as the live mount of the same service and target is;
 # - every named-volume mount of the live stack (the database in /var/lib/mysql, WordPress, Caddy's certificates) must
 #   still be there and resolve to the same Docker volume. Moving data to another volume is a manual migration.
 read -r -d '' MOUNT_CHECK <<'PY' || true
@@ -255,7 +268,7 @@ for (name, target), vol in sorted(live_vols.items()):
     if new_vols.get((name, target)) != vol:
         print(f"{name}: {target} would no longer use volume {vol} (new: {new_vols.get((name, target)) or 'none'});")
 PY
-if ! BAD_MOUNTS=$(python3 -I -c "$MOUNT_CHECK" "$APP_DIR" "$CHECK_DIR"); then
+if ! BAD_MOUNTS=$(python3 -I -c "$MOUNT_CHECK" "$REF_DIR" "$CHECK_DIR"); then
   rm -rf "$CHECK_PARENT"; log "ERROR: could not list the mounts of ${NEW:0:7}; nothing was changed."; exit 1
 fi
 if [ -n "$BAD_MOUNTS" ]; then
@@ -266,7 +279,7 @@ fi
 # changed it would start a second, empty stack beside the live one (which could keep answering the health checks),
 # and backups would then dump the wrong database. That is a manual migration, never an automatic deploy.
 project_name() { docker compose --project-directory "$1" -f "$1/docker-compose.yml" config 2>/dev/null | sed -n 's/^name: //p' | head -n 1; }
-CUR_PROJECT=$(project_name "$APP_DIR") || CUR_PROJECT=""
+CUR_PROJECT=$(project_name "$REF_DIR") || CUR_PROJECT=""
 NEW_PROJECT=$(project_name "$CHECK_DIR") || NEW_PROJECT=""
 rm -rf "$CHECK_PARENT"
 if [ -z "$CUR_PROJECT" ] || [ "$CUR_PROJECT" != "$NEW_PROJECT" ]; then
