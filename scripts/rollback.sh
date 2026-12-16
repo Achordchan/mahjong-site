@@ -37,15 +37,33 @@ main() {
   cd "$APP_DIR"
   exec 9>"$APP_DIR/.deploy.lock"
   if ! flock -n 9; then echo "a deploy or the nightly backup is running; try again when it has finished" >&2; exit 75; fi
-  # A WP-CLI container left by an interrupted deploy (scripts/deploy.sh names them tilegather-deploy-wpcli) may still
-  # be writing to the database; nothing may roll back until it has stopped.
-  wpcli_state=$(docker container inspect -f '{{.State.Status}}' tilegather-deploy-wpcli 2>/dev/null || true)
-  case "$wpcli_state" in
-    ""|exited|created|dead) ;;
-    *) echo "WP-CLI container tilegather-deploy-wpcli from an interrupted deploy is still $wpcli_state; nothing was changed; run this again afterwards." >&2
-       echo "Let it finish (docker logs -f tilegather-deploy-wpcli) or stop it (docker stop tilegather-deploy-wpcli)." >&2
-       exit 3 ;;
-  esac
+  # wpcli_clear: succeeds only when Docker confirms that no WP-CLI container from a deploy (scripts/deploy.sh names
+  # them tilegather-deploy-wpcli; one cut off with its deploy can keep writing after the lock is released) remains.
+  # A finished or never-started one (exited, dead, created) is removed under the lock; docker rm refuses a container
+  # that is running by then. Anything else, including a Docker query that fails, refuses.
+  wpcli_clear() {
+    local st
+    if ! st=$(docker container ls -a --filter 'name=^tilegather-deploy-wpcli$' --format '{{.State}}'); then
+      echo "cannot ask Docker whether tilegather-deploy-wpcli exists" >&2; return 1
+    fi
+    case "$st" in
+      "") return 0 ;;
+      exited|dead|created)
+        if docker rm tilegather-deploy-wpcli >/dev/null; then return 0; fi
+        echo "could not remove the finished WP-CLI container tilegather-deploy-wpcli" >&2; return 1 ;;
+      *) echo "WP-CLI container tilegather-deploy-wpcli from an interrupted deploy is still $st." >&2
+         echo "Let it finish (docker logs -f tilegather-deploy-wpcli) or stop it (docker stop tilegather-deploy-wpcli)." >&2
+         return 1 ;;
+    esac
+  }
+  if ! wpcli_clear; then echo "nothing was changed; run this again afterwards" >&2; exit 3; fi
+  # The object cache lives in the site's own Redis container (WP_REDIS_HOST=redis); clear it there directly. Only
+  # Redis's reply is compared (Compose warnings stay on stderr); the command must also succeed.
+  flush_redis() {
+    local flushed frc=0
+    flushed=$(docker compose exec -T redis redis-cli FLUSHALL) || frc=$?
+    if [ "$frc" != 0 ] || [ "$flushed" != OK ]; then echo "Redis flush failed (exit $frc): $flushed" >&2; exit 1; fi
+  }
   # shellcheck disable=SC1091
   . ./.env
 
@@ -82,6 +100,9 @@ main() {
     git reset --hard "$base"
     docker compose up -d
     docker compose up -d --force-recreate --no-deps caddy wordpress
+    # The failed deploy (or a WP-CLI run it left behind) may have written to the database without reaching its own
+    # Redis flush: clear the object cache so the storefront shows what the database holds.
+    flush_redis
     echo "code rolled back to ${base:0:7}; pending steps kept for the next deploy"
     return 0
   fi
@@ -125,10 +146,7 @@ SQL
     left=$(docker compose exec -T db sh -c 'MYSQL_PWD="$MARIADB_PASSWORD" exec mariadb -N -u"$MARIADB_USER" -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE()" "$MARIADB_DATABASE"')
     if [ "$left" != 0 ]; then echo "could not empty the database ($left tables left)" >&2; exit 1; fi
     gunzip -c "$dump" | docker compose exec -T db sh -c 'MYSQL_PWD="$MARIADB_PASSWORD" exec mariadb -u"$MARIADB_USER" "$MARIADB_DATABASE"'
-    # The object cache lives in the site's own Redis container (WP_REDIS_HOST=redis); clear it there directly.
-    local flushed
-    flushed=$(docker compose exec -T redis redis-cli FLUSHALL)
-    if [ "$flushed" != OK ]; then echo "Redis flush failed: $flushed" >&2; exit 1; fi
+    flush_redis
     echo restored > .restore-in-progress.tmp
     mv .restore-in-progress.tmp .restore-in-progress
   else

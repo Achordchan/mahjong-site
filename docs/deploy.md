@@ -50,8 +50,9 @@ to the database without the storefront's cache settings, so this is what makes n
 
 Setup and imports run in a WP-CLI container named `tilegather-deploy-wpcli`. If a deploy is cut off while one runs
 (say the SSH session drops), that container can keep writing to the database after the lock is released, so a
-deploy, rollback or nightly backup refuses to start, changing nothing, while it still runs: let it finish
-(`docker logs -f tilegather-deploy-wpcli`) or stop it, then run again.
+deploy, rollback or nightly backup refuses to start, changing nothing, while it still runs (or when Docker cannot
+be asked): let it finish (`docker logs -f tilegather-deploy-wpcli`) or stop it, then run again. A finished one is
+removed by whichever of them runs next.
 
 A theme-only push therefore never touches products, prices, shipping or plugin settings. When a section is
 imported, the repository wins for the items it lists (names, prices, publish status, variations); existing stock
@@ -135,7 +136,9 @@ dump a database that may already hold part of the change). Roll back with the in
 `scripts/rollback.sh` (it lives outside the checkout, so it still works after the checkout is reset to a commit
 without it), as root:
 
-- `tilegather-rollback code`: checkout and containers back to the last successful deploy. The pending steps stay,
+- `tilegather-rollback code`: checkout and containers back to the last successful deploy, and the Redis object
+  cache flushed (it must answer `OK`), since the failed deploy may have written to the database without reaching
+  its own flush. The pending steps stay,
   so the next deploy re-imports the reverted content and puts back what the failed attempt changed. It does not
   remove content: the importer only creates and updates, so a guide, product or category the failed deploy
   imported stays published (unpublish it in WordPress admin). The one destructive step is variations: a variation

@@ -18,15 +18,26 @@ if ! flock -w 1800 9; then echo "$(date '+%F %T') backup skipped: a deploy or ro
 if [ -e .restore-in-progress ]; then
   echo "$(date '+%F %T') backup skipped: a full database rollback is unfinished ($(cat .restore-in-progress))" >&2; exit 1
 fi
-# A WP-CLI container left by an interrupted deploy (scripts/deploy.sh names them tilegather-deploy-wpcli) may still
-# be writing to the database; nothing may be backed up until it has stopped.
-wpcli_state=$(docker container inspect -f '{{.State.Status}}' tilegather-deploy-wpcli 2>/dev/null || true)
-case "$wpcli_state" in
-  ""|exited|created|dead) ;;
-  *) echo "$(date '+%F %T') backup skipped: WP-CLI container tilegather-deploy-wpcli from an interrupted deploy is still $wpcli_state; no backup tonight." >&2
-     echo "Let it finish (docker logs -f tilegather-deploy-wpcli) or stop it (docker stop tilegather-deploy-wpcli)." >&2
-     exit 1 ;;
-esac
+# wpcli_clear: succeeds only when Docker confirms that no WP-CLI container from a deploy (scripts/deploy.sh names
+# them tilegather-deploy-wpcli; one cut off with its deploy can keep writing after the lock is released) remains.
+# A finished or never-started one (exited, dead, created) is removed under the lock; docker rm refuses a container
+# that is running by then. Anything else, including a Docker query that fails, refuses.
+wpcli_clear() {
+  local st
+  if ! st=$(docker container ls -a --filter 'name=^tilegather-deploy-wpcli$' --format '{{.State}}'); then
+    echo "cannot ask Docker whether tilegather-deploy-wpcli exists" >&2; return 1
+  fi
+  case "$st" in
+    "") return 0 ;;
+    exited|dead|created)
+      if docker rm tilegather-deploy-wpcli >/dev/null; then return 0; fi
+      echo "could not remove the finished WP-CLI container tilegather-deploy-wpcli" >&2; return 1 ;;
+    *) echo "WP-CLI container tilegather-deploy-wpcli from an interrupted deploy is still $st." >&2
+       echo "Let it finish (docker logs -f tilegather-deploy-wpcli) or stop it (docker stop tilegather-deploy-wpcli)." >&2
+       return 1 ;;
+  esac
+}
+if ! wpcli_clear; then echo "$(date '+%F %T') backup skipped: no backup tonight" >&2; exit 1; fi
 . ./.env
 mkdir -p backups
 TS=$(date +%Y%m%d-%H%M)

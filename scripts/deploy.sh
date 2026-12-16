@@ -69,16 +69,26 @@ if [ "$(cat .rollback-generation 2>/dev/null || true)" != "$GEN_BEFORE" ]; then
   echo "(that push deploys), or re-run this workflow once the cause is fixed."
   exit 1
 fi
-# A WP-CLI container left by an interrupted deploy may still be writing to the database: wait for it.
-wpcli_state=$(docker container inspect -f '{{.State.Status}}' "$WPCLI_NAME" 2>/dev/null || true)
-case "$wpcli_state" in
-  "") ;;
-  running|restarting|paused)
-    echo "ERROR: WP-CLI container $WPCLI_NAME from an interrupted deploy is still $wpcli_state; nothing was changed."
-    echo "Let it finish (docker logs -f $WPCLI_NAME) or stop it (docker stop $WPCLI_NAME), then deploy again."
-    exit 1 ;;
-  *) docker rm "$WPCLI_NAME" >/dev/null ;;   # finished but not removed: clear the name for this deploy
-esac
+# wpcli_clear: succeeds only when Docker confirms that no WP-CLI container from a deploy (scripts/deploy.sh names
+# them tilegather-deploy-wpcli; one cut off with its deploy can keep writing after the lock is released) remains.
+# A finished or never-started one (exited, dead, created) is removed under the lock; docker rm refuses a container
+# that is running by then. Anything else, including a Docker query that fails, refuses.
+wpcli_clear() {
+  local st
+  if ! st=$(docker container ls -a --filter 'name=^tilegather-deploy-wpcli$' --format '{{.State}}'); then
+    echo "cannot ask Docker whether tilegather-deploy-wpcli exists" >&2; return 1
+  fi
+  case "$st" in
+    "") return 0 ;;
+    exited|dead|created)
+      if docker rm tilegather-deploy-wpcli >/dev/null; then return 0; fi
+      echo "could not remove the finished WP-CLI container tilegather-deploy-wpcli" >&2; return 1 ;;
+    *) echo "WP-CLI container tilegather-deploy-wpcli from an interrupted deploy is still $st." >&2
+       echo "Let it finish (docker logs -f tilegather-deploy-wpcli) or stop it (docker stop tilegather-deploy-wpcli)." >&2
+       return 1 ;;
+  esac
+}
+if ! wpcli_clear; then echo "ERROR: nothing was changed; deploy again once it is cleared."; exit 1; fi
 . ./.env
 log() { echo "[$(date -u +%H:%M:%S)] $*"; }
 # The public address the health check uses before a deploy counts as successful.
