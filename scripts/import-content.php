@@ -247,15 +247,18 @@ if ($tg_do('products')) {
     $failures_before = $GLOBALS['tg_failures'];
     $products = tg_json($pfile);
     // Decoded again without converting objects, because {} and [] both become an empty PHP array: the catalog
-    // must be a JSON array, and so must any non-null "variations".
+    // must be a JSON array, and so must its list fields (checked below).
     $raw = json_decode(file_get_contents($pfile));
     if ($GLOBALS['tg_failures'] === $failures_before && !is_array($raw)) { tg_warn("$pfile must be a JSON list of products"); $products = []; }
     // Validate the whole catalog first; one bad record stops the products section before anything is saved.
     $bad = 0; $seen = [];
     foreach ($products as $i => $d) {
         $problem = tg_product_problem($d, '/content/products');
-        $rv = is_object($raw[$i] ?? null) ? ($raw[$i]->variations ?? null) : null;
-        if ($problem === '' && $rv !== null && !is_array($rv)) $problem = 'variations must be a list';
+        // Fields that hold lists must be JSON arrays: {} would decode to an empty PHP array and clear them silently.
+        foreach (['variations', 'gallery', 'upsells', 'dimensions', 'attributes'] as $k) {
+            $rv = is_object($raw[$i] ?? null) ? ($raw[$i]->$k ?? null) : null;
+            if ($problem === '' && $rv !== null && !is_array($rv)) $problem = "$k must be a list";
+        }
         // SKUs are how records find their WooCommerce products, so each must be unique across products and
         // variations; the category must already exist (the categories section runs before this one).
         if ($problem === '') {

@@ -92,7 +92,7 @@ if ! (
   # A fresh deploy never runs without a backup. A retry of a failed deploy may: the dump from before that change is
   # kept (.rollback-dump), and the database may be down because of the very change this run is meant to fix (say a
   # bad database setting in docker-compose.yml), so the corrective commit must be able to reach the checkout.
-  if [ -s .rollback-dump ] && [ -s "$(cat .rollback-dump)" ]; then
+  if [ -s .rollback-dump ] && [ -s "$(cat .rollback-dump)" ] && gzip -t "$(cat .rollback-dump)" 2>/dev/null; then
     log "WARNING: database backup failed; continuing because this retries a failed deploy and $(cat .rollback-dump) holds the database from before it."
   else
     log "ERROR: database backup failed; nothing was changed."; exit 1
