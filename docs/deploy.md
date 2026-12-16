@@ -141,9 +141,27 @@ Before touching anything, a deploy checks the incoming commit and stops if it: t
 rejects with that commit's files and the server's `.env`, changes the Compose project name, points a live
 named-volume mount (database, WordPress files, Caddy certificates) at another volume, or drops, moves or changes
 the kind of a live bind mount (wpcli's `/scripts` and `/content`, theme, mu-plugins, PHP and Caddy configuration),
-or adds a new mount beneath a live one (say under `/content` or `/var/www/html`). Those are migrations: on the
-server, open a shell holding the deploy lock with `flock -x /opt/tilegather/.deploy.lock bash`, and inside it back
-up, make the change, check the site, then `exit` to release the lock; push the matching commit afterwards.
+or adds a new mount beneath a live one (say under `/content` or `/var/www/html`). Those are migrations, done by hand
+on the server. Mounts are compared with the last successful deploy (line 1 of `.deployed-commit`), so a finished
+migration must record its commit there, or every later deploy keeps refusing:
+
+```
+/usr/local/sbin/tilegather-backup                 # backup first: it takes the deploy lock itself
+flock -x /opt/tilegather/.deploy.lock bash        # a shell holding the lock; deploys and backups wait meanwhile
+cd /opt/tilegather
+# Only from a clean state: no failed deploy or rollback pending, checkout at the last successful deploy.
+[ ! -e .deploy-attempt ] && [ ! -e .restore-in-progress ] && [ -z "$(git status --porcelain --untracked-files=no)" ] \
+  && [ "$(git rev-parse HEAD)" = "$(sed -n 1p .deployed-commit)" ] && echo "clean: go on" || echo "STOP: not clean"
+git fetch origin main && git merge --ff-only <migration-commit>   # the commit with the new Compose configuration
+# ... migrate (copy data between volumes, docker compose up -d --remove-orphans, ...) and check the site ...
+# Only once the site works on the migrated stack: record the commit as the last successful deploy.
+printf '%s\n%s\n' "$(git rev-parse HEAD)" "manual-$(date +%Y%m%d%H%M%S)" > .deployed-commit.tmp \
+  && mv .deployed-commit.tmp .deployed-commit
+exit                                              # releases the lock
+```
+
+Push the migration commit to `main` before or during this: its automatic deploy waits for the lock, then finds the
+server already at that commit and only re-runs its checks; later deploys compare against the migrated configuration.
 
 ## Rollback
 
