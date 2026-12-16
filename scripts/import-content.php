@@ -9,8 +9,10 @@
  * The repository is the source of truth for what it imports: a section's import overwrites admin edits to the
  * same items (product names, prices, publish status, variations). Existing stock status is kept.
  * It only creates and updates: removing a file from the repository (including reverting a commit, after a failed
- * deploy or otherwise) does not unpublish or delete what it imported. Retract content in WordPress admin, or undo
- * a failed deploy with the database dump that scripts/deploy.sh names when it fails.
+ * deploy or otherwise) does not unpublish or delete what it imported. One exception: a variation dropped from a
+ * variable product in products.json is deleted permanently, and putting it back creates a new variation (new ID,
+ * default stock settings). Retract content in WordPress admin; to get back exactly what was there before a failed
+ * deploy, restore the database dump that scripts/deploy.sh names when it fails (see Rollback in docs/deploy.md).
  */
 $tg_sections = !empty($args) ? $args : ['categories', 'pages', 'posts', 'products'];
 foreach ($tg_sections as $s) {

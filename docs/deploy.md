@@ -96,12 +96,21 @@ until a deploy succeeds; later retries dump a database that may already hold par
 does not bring it back.
 
 Reverting does not remove content: the importer only creates and updates, so a guide, product or category that a
-failed deploy imported stays published after its files are reverted. Unpublish it in WordPress admin, or restore
-the printed dump (this also undoes orders and edits made since it was taken, so check first):
-`gunzip -c <dump> | docker compose exec -T db sh -c 'mariadb -u"$MARIADB_USER" -p"$MARIADB_PASSWORD" "$MARIADB_DATABASE"'`.
+failed deploy imported stays published after its files are reverted. The one destructive step is variations: a
+variation removed from `products.json` is deleted for good, and reverting recreates it with a new ID and default
+stock settings. Unpublish unwanted content in WordPress admin, or restore the printed dump to get the previous state
+back exactly (this also undoes orders and edits made since it was taken, so check first), then flush the Redis
+object cache so WordPress stops serving values cached from the failed deploy:
+
+```
+gunzip -c <dump> | docker compose exec -T db sh -c 'mariadb -u"$MARIADB_USER" -p"$MARIADB_PASSWORD" "$MARIADB_DATABASE"'
+docker compose --profile tools run --rm -T wpcli wp cache flush
+```
 
 If a failed deploy left the database container down (for example a bad database setting in `docker-compose.yml`),
-push the fix as usual: a retry of a failed deploy that cannot take a fresh backup goes ahead with the kept dump
-from before the change; a first attempt never runs without a backup.
+push the fix as usual. When the database is down, the kept dump from before the failed change is intact and this
+is a retry, the deploy updates the checkout and containers first, waits for the database, and takes a fresh backup
+before setup or imports run; if that backup fails it stops. In every other case (a first attempt, or a database
+that is up but cannot be dumped, such as a full disk) it changes nothing without a fresh backup.
 
 Removing the site entirely: `docker compose down` (volumes stay), remove `/etc/nginx/sites-enabled/tilegather.com`, `nginx -t && systemctl reload nginx`.

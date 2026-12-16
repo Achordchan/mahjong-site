@@ -77,23 +77,29 @@ done
 
 # Backups hold customer data: readable by root only.
 TS=$(date +%Y%m%d-%H%M%S)
-# Explicit "|| exit 1" on each step: errexit does not apply inside a subshell used as an "if" condition.
-if ! (
+# take_dump <timestamp>: dump the database to backups/db-predeploy-<timestamp>.sql.gz; returns non-zero on failure.
+# Explicit "|| exit 1" on each step: errexit does not apply inside a subshell whose status is tested.
+take_dump() (
   umask 077
   mkdir -p backups && chmod 700 backups || exit 1
   # Written under a temporary name and renamed only when the whole dump succeeded, so an interrupted dump is never
   # mistaken for the newest db-predeploy-*.sql.gz.
-  trap 'rm -f "backups/.partial-$TS.sql.gz"' EXIT
+  trap 'rm -f "backups/.partial-$1.sql.gz"' EXIT
   docker compose exec -T db mariadb-dump -u"$DB_USER" -p"$DB_PASSWORD" --single-transaction --quick "$DB_NAME" \
-    | gzip > "backups/.partial-$TS.sql.gz" || exit 1
-  mv "backups/.partial-$TS.sql.gz" "backups/db-predeploy-$TS.sql.gz" || exit 1
-  log "database backup backups/db-predeploy-$TS.sql.gz"
-); then
-  # A fresh deploy never runs without a backup. A retry of a failed deploy may: the dump from before that change is
-  # kept (.rollback-dump), and the database may be down because of the very change this run is meant to fix (say a
-  # bad database setting in docker-compose.yml), so the corrective commit must be able to reach the checkout.
-  if [ -s .rollback-dump ] && [ -s "$(cat .rollback-dump)" ] && gzip -t "$(cat .rollback-dump)" 2>/dev/null; then
-    log "WARNING: database backup failed; continuing because this retries a failed deploy and $(cat .rollback-dump) holds the database from before it."
+    | gzip > "backups/.partial-$1.sql.gz" || exit 1
+  mv "backups/.partial-$1.sql.gz" "backups/db-predeploy-$1.sql.gz" || exit 1
+  log "database backup backups/db-predeploy-$1.sql.gz"
+)
+db_up() { docker compose exec -T db healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1; }
+DB_RECOVERY=no
+if ! take_dump "$TS"; then
+  # A deploy never changes anything without a fresh backup, with one exception: the database is down, this retries
+  # a failed deploy, and the dump from before that change is kept and intact. The database may be down because of
+  # the very change this run fixes (say a bad database setting in docker-compose.yml), so the checkout and the
+  # containers are updated first; a fresh backup is then required before setup or imports touch the database.
+  if ! db_up && [ -s .rollback-dump ] && [ -s "$(cat .rollback-dump)" ] && gzip -t "$(cat .rollback-dump)" 2>/dev/null; then
+    log "WARNING: database is down; updating containers first. $(cat .rollback-dump) holds the database from before the failed change."
+    DB_RECOVERY=yes
   else
     log "ERROR: database backup failed; nothing was changed."; exit 1
   fi
@@ -166,6 +172,10 @@ if has reload:php && ! has recreate:wordpress; then
   sleep 2
 fi
 
+if [ "$DB_RECOVERY" = yes ]; then
+  for _ in $(seq 1 30); do db_up && break; sleep 2; done
+  if ! take_dump "$(date +%Y%m%d-%H%M%S)"; then log "ERROR: database still unavailable after applying Compose"; exit 1; fi
+fi
 if has setup; then
   log "running setup-wordpress.sh"
   docker compose --profile tools run --rm -T wpcli sh /scripts/setup-wordpress.sh 2>&1
