@@ -161,20 +161,21 @@ is; every named volume or bind (database, WordPress files, Caddy data) must stay
 already was), never an anonymous volume or tmpfs, nor a new bind outside the checkout, which automatic deploys do not
 guard; mounts that shared one storage (the WordPress files in wordpress, wpcli and caddy) must still share one, by
 resolved volume name and subpath or real path; nothing new may be mounted beneath another mount; and a new bind inside
-the checkout must be a path the commit tracks (server-local data such as a database directory belongs outside
-`/opt/tilegather`, which deploys never compare).
+the checkout must be a path the commit tracks. Data therefore moves only between named volumes, which automatic
+deploys then guard by name.
 
 Then, still under the lock, it backs up the database and uploads as `backups/premigrate-<commit>-<time>-<pid>.sql.gz`
 and `…-uploads.tgz`: names no other run can overwrite, both checked with `gzip -t` and the uploads archive with `tar
 -tzf`, and left alone by the nightly and deploy rotations (delete them by hand once the migration has proved itself).
-It stops every container of the stack, under both the last deploy's and the new configuration, so that no order, admin
-change or WP-Cron job writes to the old database after it is copied and MariaDB's files are at rest: the site is down
-from here until the migration starts it again. It writes `.migrate-in-progress` (the target commit and that backup's
-name), fast-forwards the checkout and opens a shell: migrate there (copy the data with no container running, `docker
-compose up -d --remove-orphans`, check the site; do not edit tracked files or move the checkout, a fix belongs in a
-new commit), then `exit`, or `exit 1` to stop. If it stops, the stack stays as you left it: start it again (`docker
-compose up -d`) or finish the migration; to fall back, start the last deploy's configuration on the old storage, which
-nothing has written to since the stop.
+It writes `.migrate-in-progress` (the target commit and that backup's name), so that from here on a retry always
+resumes with that backup, then stops every container of the stack, under both the last deploy's and the new
+configuration, so that no order, admin change or WP-Cron job writes to the old database after it is copied and
+MariaDB's files are at rest: the site is down from here until the migration starts it again. It fast-forwards the
+checkout and opens a shell: migrate there (copy the data with no container running, `docker compose up -d
+--remove-orphans`, check the site; do not edit tracked files or move the checkout, a fix belongs in a new commit),
+then `exit`, or `exit 1` to stop. If it stops, the stack stays as you left it: start it again (`docker compose up -d`)
+or finish the migration; to fall back, start the last deploy's configuration on the old storage, which nothing has
+written to since the stop.
 
 The commit is recorded only if that shell exits successfully, the checkout is still exactly the commit with no tracked
 file changed, the configuration still passes the check above, you type `yes` at the prompt, every service runs a

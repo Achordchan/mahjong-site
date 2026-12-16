@@ -198,6 +198,12 @@ if [ -z "$RESUME" ]; then
   echo "backup: backups/$ID.sql.gz and backups/$ID-uploads.tgz"
 fi
 
+# The marker goes down before anything is stopped, so a run cut off from here on (a failed stop, a closed terminal)
+# is always resumed with this backup instead of a dump of a stopped or half-migrated stack.
+if [ -z "$RESUME" ]; then
+  printf '%s\n%s\n' "$M" "$ID" > .migrate-in-progress.tmp
+  mv .migrate-in-progress.tmp .migrate-in-progress
+fi
 # A write-free cutover: the lock keeps deploys and backups out, but customers, administrators and WP-Cron write to
 # the database through the running stack. Every container of the stack, under the last deploy's configuration and
 # under the new one (a retry may find either running), is stopped before the shell opens, so the data is copied
@@ -207,10 +213,6 @@ git show "$BASE:docker-compose.yml" > "$OLD_YML" || stop "cannot read docker-com
 docker compose --project-directory "$APP_DIR" -f "$OLD_YML" --profile '*' stop \
   && docker compose --project-directory "$APP_DIR" -f "$CHECK" --profile '*' stop \
   || stop "could not stop the stack; check docker compose ps and run $0 $M again"
-if [ -z "$RESUME" ]; then
-  printf '%s\n%s\n' "$M" "$ID" > .migrate-in-progress.tmp
-  mv .migrate-in-progress.tmp .migrate-in-progress
-fi
 [ "$HEAD" = "$M" ] || git merge --ff-only --no-overwrite-ignore --quiet "$M"
 echo "Checkout at ${M:0:7}; the deploy lock is held and the stack is stopped (the site is down). Migrate now in"
 echo "this shell: copy the data with no container running, then docker compose up -d --remove-orphans and check"
