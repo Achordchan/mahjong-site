@@ -152,46 +152,64 @@ if missing:
 '
 # The one-off WP-CLI service (profile tools) runs no container to inspect, but deploys run their imports in it:
 # it must still bind the checkout's scripts/ at /scripts and content/ at /content with nothing mounted beneath them
-# (volume, bind, tmpfs, config or secret), and mount every wordpress mount under /var/www/html (the WordPress files
-# volume, theme, mu-plugins), and any other target the two share, from the same source.
+# (volume, bind, tmpfs, config or secret). Under /var/www/html (the WordPress files volume, theme, mu-plugins) it
+# must have exactly the wordpress service's mounts, named volume with subpath or bind source alike, none of them
+# anonymous or tmpfs (private to each container); any other target the two share must match too.
 TOOLS=$(mktemp); TMPFILES+=("$TOOLS")
 docker compose --profile tools config --format json > "$TOOLS" || stop "docker compose --profile tools config failed: not recorded"
 WPCLI_CHECK='
 import json, os, sys
 cfg = json.load(open(sys.argv[1])); app = os.path.realpath(sys.argv[2])
 svcs = cfg.get("services") or {}; volumes = cfg.get("volumes") or {}
-def mounts(name):
-    out = {}
-    for v in (svcs.get(name) or {}).get("volumes") or []:
+def entries(name):
+    """Every mount of a service as target -> identity: named volumes by resolved name and normalized subpath,
+    binds by real path; anonymous volumes and tmpfs are private storage of each container."""
+    svc = svcs.get(name) or {}; out = {}
+    for v in svc.get("volumes") or []:
         kind, src = v.get("type"), v.get("source")
         if kind == "volume" and src:
-            src = (volumes.get(src) or {}).get("name") or src
+            sub = os.path.normpath("/" + ((v.get("volume") or {}).get("subpath") or "")).lstrip("/")
+            ident = ("volume", (volumes.get(src) or {}).get("name") or src, sub)
         elif kind == "bind" and src:
-            src = os.path.realpath(src)
-        out[v.get("target")] = (kind, src)
-    return out
-def targets(name):
-    svc = svcs.get(name) or {}
-    out = [v.get("target") for v in svc.get("volumes") or []]
+            ident = ("bind", os.path.realpath(src))
+        else:
+            ident = ("private", kind)
+        out[v.get("target")] = ident
     tmpfs = svc.get("tmpfs") or []
-    out += [t.split(":")[0] for t in ([tmpfs] if isinstance(tmpfs, str) else tmpfs)]
-    out += [c.get("target") or "/" + str(c.get("source")) for c in svc.get("configs") or []]
-    out += [s.get("target") if str(s.get("target") or "").startswith("/") else "/run/secrets/" + str(s.get("target") or s.get("source")) for s in svc.get("secrets") or []]
-    return [t for t in out if t]
+    for t in ([tmpfs] if isinstance(tmpfs, str) else tmpfs):
+        out[t.split(":")[0]] = ("private", "tmpfs")
+    for c in svc.get("configs") or []:
+        out[c.get("target") or "/" + str(c.get("source"))] = ("config", c.get("source"))
+    for s in svc.get("secrets") or []:
+        t = str(s.get("target") or s.get("source"))
+        out[t if t.startswith("/") else "/run/secrets/" + t] = ("secret", s.get("source"))
+    return {os.path.normpath(t): i for t, i in out.items() if t}
+def under(t, root):
+    return t == root or t.startswith(root + "/")
 if "wpcli" not in svcs:
     print("no wpcli service"); sys.exit(1)
-cli, wp = mounts("wpcli"), mounts("wordpress")
+cli, wp = entries("wpcli"), entries("wordpress")
 bad = []
 for target, sub in (("/scripts", "scripts"), ("/content", "content")):
     if cli.get(target) != ("bind", os.path.join(app, sub)):
         bad.append("%s is not %s/ of the checkout" % (target, sub))
-    bad += ["%s is mounted beneath %s" % (t, target) for t in targets("wpcli") if t.rstrip("/").startswith(target + "/")]
-for target, m in wp.items():
-    required = target == "/var/www/html" or target.startswith("/var/www/html/")
-    if (required or target in cli) and cli.get(target) != m:
-        bad.append("%s is not mounted as in the wordpress service" % target)
+    bad += ["%s is mounted beneath %s" % (t, target) for t in cli if t.startswith(target + "/")]
+# The WordPress installation: wpcli must see exactly what the storefront sees, mount for mount, and it must be
+# storage the two containers share (a named volume or a bind), not storage private to each container.
+root = "/var/www/html"
+wp_tree = {t: i for t, i in wp.items() if under(t, root)}
+cli_tree = {t: i for t, i in cli.items() if under(t, root)}
+if wp_tree.get(root, ("private",))[0] not in ("volume", "bind"):
+    bad.append("%s of the wordpress service is not a named volume or bind" % root)
+bad += ["%s is %s, which the two services cannot share" % (t, i[1]) for t, i in wp_tree.items() if i[0] == "private"]
+for t in sorted(set(wp_tree) | set(cli_tree)):
+    if wp_tree.get(t) != cli_tree.get(t):
+        bad.append("%s is not mounted as in the wordpress service" % t)
+for t, i in cli.items():
+    if t in wp and not under(t, root) and i != wp[t]:
+        bad.append("%s is not mounted as in the wordpress service" % t)
 if bad:
-    print("; ".join(bad)); sys.exit(1)
+    print("; ".join(sorted(set(bad)))); sys.exit(1)
 '
 miss=$(python3 -I -c "$WPCLI_CHECK" "$TOOLS" "$APP_DIR") \
   || stop "the wpcli service (profile tools) is wrong: ${miss:-see docker compose --profile tools config}: not recorded"

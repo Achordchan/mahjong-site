@@ -163,7 +163,8 @@ that shell exits successfully, the checkout is still exactly the commit with no 
 at the prompt, every service runs a container with the new configuration (Compose's config hash) that mounts the
 configured named volumes (by their resolved names) and bind sources at their targets, the `wpcli` service (profile
 `tools`, no running container) still binds the checkout's `scripts/` at `/scripts` and `content/` at `/content` with
-nothing mounted beneath them, and mounts every wordpress mount under `/var/www/html` from the same source, and `/`, `/shop/` and `/guides/` load. Then `.migrate-in-progress` is removed. Otherwise it stops and says so: fix the cause and run
+nothing mounted beneath them, and has exactly the wordpress service's mounts under `/var/www/html`, shared
+storage only (a named volume with the same subpath, or the same bind source; no anonymous volume or tmpfs), and `/`, `/shop/` and `/guides/` load. Then `.migrate-in-progress` is removed. Otherwise it stops and says so: fix the cause and run
 `tilegather-migrate <commit>` again, which resumes with the first run's backup (verified again) instead of dumping the
 half-migrated stack. While `.migrate-in-progress` exists, automatic deploys, the nightly backup and rollbacks refuse to run. To
 abandon a migration instead, undo it (restore from its backup if needed), `git reset --hard` the checkout to the last
