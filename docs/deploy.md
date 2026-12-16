@@ -51,7 +51,10 @@ to the database without the storefront's cache settings, so this is what makes n
 A theme-only push therefore never touches products, prices, shipping or plugin settings. When a section is
 imported, the repository wins for the items it lists (names, prices, publish status, variations); existing stock
 status is kept. If the importer cannot import an item (bad JSON, missing page, failed save), it lists each one
-and the deploy fails, so the Actions run turns red instead of passing with content left out. The workflow then checks `/`, `/shop/` and `/guides/` over HTTPS.
+and the deploy fails, so the Actions run turns red instead of passing with content left out. Before the deploy is
+recorded as successful, the server checks that `/`, `/shop/` and `/guides/` return 200 both from the stack directly
+and at the public address (`SITE_URL`, through Cloudflare and the host nginx); if either fails, the previous commit
+and the kept dump stay the rollback point. The workflow then checks the same pages from outside as well.
 
 Manual run: Actions > Deploy > Run workflow on `main`. Tick "full sync" to also run `setup-wordpress.sh` and every
 import section (this resets shipping and store settings to the repository's values).
@@ -74,6 +77,9 @@ for f in deploy rollback backup; do
     && mv -f "/usr/local/sbin/.tilegather-$f.new" "/usr/local/sbin/tilegather-$f" \
     || { rm -f "/usr/local/sbin/.tilegather-$f.new"; echo "$f script NOT installed"; }
 done
+# The deploy's health check fetches the public site from this server: this must print 200 (if Cloudflare
+# challenges the server, add a WAF skip rule for the server's own IP).
+curl -s -o /dev/null -w '%{http_code}\n' -L https://tilegather.com/
 ssh-keygen -t ed25519 -N '' -C 'github-actions-tilegather-deploy' -f /root/.ssh/tilegather_deploy
 echo "restrict,command=\"/usr/local/sbin/tilegather-deploy\" $(cat /root/.ssh/tilegather_deploy.pub)" >> /root/.ssh/authorized_keys
 # DEPLOY_KNOWN_HOSTS, read from the server's own host key (not from a network scan):

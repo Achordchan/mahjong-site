@@ -53,6 +53,8 @@ if [ "$(cat .rollback-generation 2>/dev/null || true)" != "$GEN_BEFORE" ]; then
 fi
 . ./.env
 log() { echo "[$(date -u +%H:%M:%S)] $*"; }
+# The public address the health check uses before a deploy counts as successful.
+if [ -z "${SITE_URL:-}" ]; then log "ERROR: SITE_URL is not set in .env; nothing was changed."; exit 1; fi
 if [ -e .restore-in-progress ]; then
   log "ERROR: a full database rollback is unfinished ($(cat .restore-in-progress)); nothing was changed."
   log "Finish it on the server with: tilegather-rollback full"
@@ -250,23 +252,28 @@ if [ "$DB_CHANGED" = yes ]; then
 fi
 if [ "$rc" != 0 ]; then exit "$rc"; fi
 
-# Healthy = for each of these pages (the same ones the workflow then checks over HTTPS), curl completed the whole
-# response (exit 0) with HTTP 200. Only then is the deploy recorded as successful.
-check_page() {
-  local path=$1 i=0 code=000
+# Healthy = each of these pages loads completely (curl exit 0) with HTTP 200 twice: from the stack directly, and
+# then over the public HTTPS address (Cloudflare -> host nginx -> this stack, following redirects, exactly as the
+# workflow checks it afterwards). Only then is the deploy recorded as successful; until then the previous commit
+# and the kept dump stay the rollback point.
+check_url() {
+  local label=$1 i=0 code=000; shift
   while [ $i -lt 12 ]; do
-    if code=$(curl -s --connect-timeout 5 --max-time 20 -o /dev/null -w '%{http_code}' -H 'Host: tilegather.com' -H 'X-Forwarded-Proto: https' "http://127.0.0.1:${BIND_PORT:-38090}$path") \
-       && [ "$code" = 200 ]; then return 0; fi
+    if code=$(curl -s --connect-timeout 5 --max-time 30 -o /dev/null -w '%{http_code}' "$@") && [ "$code" = 200 ]; then return 0; fi
     i=$((i + 1)); sleep 5
   done
-  log "page $path: last status $code"
+  log "$label: last status $code"
   return 1
 }
-ok=yes
-for path in / /shop/ /guides/; do check_page "$path" || { ok=no; break; }; done
-if [ "$ok" != yes ]; then exit 1; fi
+PUBLIC=${SITE_URL%/}  # checked non-empty at the start
+for path in / /shop/ /guides/; do
+  check_url "page $path" -H 'Host: tilegather.com' -H 'X-Forwarded-Proto: https' "http://127.0.0.1:${BIND_PORT:-38090}$path" || exit 1
+done
+for path in / /shop/ /guides/; do
+  check_url "public $PUBLIC$path" -L "$PUBLIC$path" || exit 1
+done
 printf '%s\n%s\n' "$NEW" "$ATTEMPT" > .deployed-commit.tmp
 mv .deployed-commit.tmp .deployed-commit
 rm -f .deploy-pending .rollback-dump .deploy-attempt
 trap - EXIT
-log "deployed $(git log -1 --format='%h %s') (/, /shop/, /guides/ return 200)"
+log "deployed $(git log -1 --format='%h %s') (/, /shop/, /guides/ return 200 directly and at $PUBLIC)"
