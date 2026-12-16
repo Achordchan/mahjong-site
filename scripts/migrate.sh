@@ -345,6 +345,20 @@ DIGEST=$({ render "$OLD_YML" && cat "$RENDER"; } | sha256sum | cut -d' ' -f1) &&
   || stop "docker compose config failed; this run changed nothing"
 [ -z "$RESUME" ] || [ "$RD" = "$DIGEST" ] \
   || stop "the configuration no longer renders as when this migration started (.env changed?); restore it and run $0 $M again"
+# The script creates the new volumes itself (see below) as plain local volumes, so a new volume may set nothing but
+# its name: a driver, driver options or labels in docker-compose.yml would not be honoured, and an external volume
+# would have to exist already, which no destination may.
+miss=$(python3 -I -c '
+import json, sys
+old = set(sys.argv[2].split()); bad = []
+for key, v in (json.load(open(sys.argv[1])).get("volumes") or {}).items():
+    name = v.get("name") or key
+    extra = sorted(k for k, x in v.items() if k != "name" and x not in (None, False, {}, []))
+    if name not in old and extra:
+        bad.append("new volume %s sets %s" % (name, ", ".join(extra)))
+if bad:
+    print("; ".join(bad) + " (a new volume may set only its name)"); sys.exit(1)
+' "$RENDER" "$OLD_VOLUMES") || stop "${miss:-the new volumes cannot be created}: this run changed nothing"
 miss=$(owned_check "$CHECK" before) || stop "${miss:-ownership check failed}: this run changed nothing"
 NEW_PROJECT=$(project_of "$CHECK") || stop "cannot resolve the Compose project name; this run changed nothing"
 
