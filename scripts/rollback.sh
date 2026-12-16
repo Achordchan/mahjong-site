@@ -7,11 +7,13 @@
 # Both hold the deploy lock for the whole run (refusing to start while a deploy runs) and stop at the first failure.
 # Afterwards revert the failed commit on main so the next deploy does not bring it back.
 #
-# code: the failed attempt's pending steps stay, so the next deploy re-imports the reverted content.
+# code: the failed attempt's pending steps stay, so the next deploy re-imports the reverted content. Redis is flushed
+#   and /, /shop/ and /guides/ must return 200 before it reports success.
 # full: also restores the dump taken before the failed change. It undoes orders and edits made since that dump, so
 #   check first. Progress is kept in .restore-in-progress, and scripts/deploy.sh refuses to run while that file
 #   exists, so a half-finished restore is never deployed over:
-#     started  -> site offline (caddy and wordpress stopped: no visitor, admin or WP-Cron writes), database restored,
+#     started  -> site offline (every container of the stack removed using the known-good docker-compose.yml, then
+#                 only db and redis started: no visitor, admin or WP-Cron writes), database restored,
 #                 Redis cache flushed; a retry repeats this from the start (the database was not serving traffic)
 #     restored -> database and cache are done; a retry only starts the containers and checks the pages, so orders
 #                 taken after the site came back are never overwritten by replaying the dump
@@ -57,6 +59,22 @@ main() {
     esac
   }
   if ! wpcli_clear; then echo "nothing was changed; run this again afterwards" >&2; exit 3; fi
+  # check_site: /, /shop/ and /guides/ must each load completely (curl exit 0) with HTTP 200 from the stack.
+  check_site() {
+    local path code ok i
+    for path in / /shop/ /guides/; do
+      ok=no
+      for i in $(seq 1 12); do
+        # Both a complete transfer (curl exit 0) and HTTP 200: a 200 header followed by a cut-off body is a failure.
+        if code=$(curl -s --connect-timeout 5 --max-time 20 -o /dev/null -w '%{http_code}' -H 'Host: tilegather.com' \
+            -H 'X-Forwarded-Proto: https' "http://127.0.0.1:${BIND_PORT:-38090}$path") && [ "$code" = 200 ]; then
+          ok=yes; break
+        fi
+        sleep 5
+      done
+      if [ "$ok" != yes ]; then echo "page $path does not load after the rollback (last status $code)" >&2; exit 1; fi
+    done
+  }
   # The object cache lives in the site's own Redis container (WP_REDIS_HOST=redis); clear it there directly. Only
   # Redis's reply is compared (Compose warnings stay on stderr); the command must also succeed.
   flush_redis() {
@@ -98,12 +116,14 @@ main() {
 
   if [ "$mode" = code ]; then
     git reset --hard "$base"
-    docker compose up -d
+    # --remove-orphans: services that only the failed commit's docker-compose.yml defined go too.
+    docker compose up -d --remove-orphans
     docker compose up -d --force-recreate --no-deps caddy wordpress
     # The failed deploy (or a WP-CLI run it left behind) may have written to the database without reaching its own
     # Redis flush: clear the object cache so the storefront shows what the database holds.
     flush_redis
-    echo "code rolled back to ${base:0:7}; pending steps kept for the next deploy"
+    check_site
+    echo "code rolled back to ${base:0:7} (/, /shop/, /guides/ return 200); pending steps kept for the next deploy"
     return 0
   fi
 
@@ -115,8 +135,19 @@ main() {
     echo started > .restore-in-progress.tmp
     mv .restore-in-progress.tmp .restore-in-progress
     echo "taking the site offline"
-    docker compose stop caddy wordpress
+    # With the known-good docker-compose.yml (checkout reset first), whatever the failed commit's file named or
+    # renamed: down --remove-orphans removes every container of the stack (volumes stay), including services only
+    # the failed file defined, and no container started from this directory may be left (say under a project name
+    # the failed file changed) before the database is touched. Only db and redis come back for the restore.
     git reset --hard "$base"
+    docker compose down --remove-orphans
+    local running
+    if ! running=$(docker ps -q --filter "label=com.docker.compose.project.working_dir=$APP_DIR"); then
+      echo "cannot list containers" >&2; exit 1
+    fi
+    if [ -n "$running" ]; then
+      echo "containers started from $APP_DIR are still running after compose down (stop them by hand): $running" >&2; exit 1
+    fi
     docker compose up -d db redis
     for i in $(seq 1 30); do
       if docker compose exec -T db healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1; then break; fi
@@ -154,21 +185,9 @@ SQL
     git reset --hard "$base"
   fi
   echo "bringing the site back"
-  docker compose up -d
+  docker compose up -d --remove-orphans
   docker compose up -d --force-recreate --no-deps caddy wordpress
-  local path code ok
-  for path in / /shop/ /guides/; do
-    ok=no
-    for i in $(seq 1 12); do
-      # Both a complete transfer (curl exit 0) and HTTP 200: a 200 header followed by a cut-off body is a failure.
-      if code=$(curl -s --connect-timeout 5 --max-time 20 -o /dev/null -w '%{http_code}' -H 'Host: tilegather.com' \
-          -H 'X-Forwarded-Proto: https' "http://127.0.0.1:${BIND_PORT:-38090}$path") && [ "$code" = 200 ]; then
-        ok=yes; break
-      fi
-      sleep 5
-    done
-    if [ "$ok" != yes ]; then echo "page $path does not load after the rollback" >&2; exit 1; fi
-  done
+  check_site
   rm -f .deploy-pending .rollback-dump .deploy-attempt .restore-in-progress
   echo "rolled back to ${base:0:7} (/, /shop/, /guides/ return 200)"
 }

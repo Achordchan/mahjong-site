@@ -138,15 +138,16 @@ without it), as root:
 
 - `tilegather-rollback code`: checkout and containers back to the last successful deploy, and the Redis object
   cache flushed (it must answer `OK`), since the failed deploy may have written to the database without reaching
-  its own flush. The pending steps stay,
+  its own flush; then `/`, `/shop/` and `/guides/` must load completely with 200. The pending steps stay,
   so the next deploy re-imports the reverted content and puts back what the failed attempt changed. It does not
   remove content: the importer only creates and updates, so a guide, product or category the failed deploy
   imported stays published (unpublish it in WordPress admin). The one destructive step is variations: a variation
   removed from `products.json` is deleted for good, and reverting recreates it with a new ID and default stock
   settings.
 - `tilegather-rollback full`: also restores the dump, so the previous state comes back exactly. It undoes orders
-  and edits made since the dump was taken, so check first. The site goes offline (caddy and wordpress stopped, so
-  no visitor, admin or WP-Cron can write), once MariaDB reports ready the database is emptied (so tables the
+  and edits made since the dump was taken, so check first. The site goes offline (the checkout is reset first, then every container of the stack is
+  removed with that known-good `docker-compose.yml`, including services only the failed commit defined, and only db
+  and redis are started again, so no visitor, admin or WP-Cron can write), once MariaDB reports ready the database is emptied (so tables the
   failed change created go too) and the dump loaded into it, the site's Redis object cache is flushed
   (`redis-cli FLUSHALL` in its own container, which must answer `OK`), then the site is started and `/`, `/shop/`, `/guides/` must load completely with 200. Progress
   is kept in `.restore-in-progress`: while it exists, automatic deploys refuse to run, and a retry after the
