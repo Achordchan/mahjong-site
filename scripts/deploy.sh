@@ -139,7 +139,8 @@ if [ -n "$WANT" ] && [[ $NEW != "$WANT"* ]]; then
   INTENDED_EXIT=78; exit 78
 fi
 # A broken docker-compose.yml must never reach the checkout: every later deploy (and its backup) runs Compose
-# from this directory, so it would stay stuck. Validate the new file first, with this directory's .env.
+# from this directory, so it would stay stuck. Validate the new file first, together with the new commit's other
+# files (an env_file or anything else it references) and this directory's .env.
 # Only docker-compose.yml configures the stack. Another Compose file at the top of the new commit (compose.yaml,
 # an override file…) would be picked up by anyone running docker compose by hand there, so it is refused.
 EXTRA_COMPOSE=$(git ls-tree --name-only "$NEW" | grep -Ex '(docker-)?compose(\.override)?\.ya?ml|.*\.override\.ya?ml' | grep -vx docker-compose.yml || true)
@@ -147,17 +148,25 @@ if [ -n "$EXTRA_COMPOSE" ]; then
   log "ERROR: ${NEW:0:7} adds another Compose file ($(echo $EXTRA_COMPOSE)); only docker-compose.yml is used. Nothing was changed."
   exit 1
 fi
-TMPC=$(mktemp "$APP_DIR/.compose-check.XXXXXX.yml")
-if ! git show "$NEW:docker-compose.yml" > "$TMPC" || ! docker compose --project-directory "$APP_DIR" -f "$TMPC" config -q; then
-  rm -f "$TMPC"; log "ERROR: docker-compose.yml at ${NEW:0:7} is invalid; nothing was changed."; exit 1
+# The new commit is extracted into a private temporary directory with the same name as this one (so a project name
+# derived from the directory stays the same), with a copy of .env; it is removed right after (and any copy left by
+# an interrupted run is removed here first, under the lock).
+find "$APP_DIR" -maxdepth 1 -name '.compose-check.*' -exec rm -rf {} +
+CHECK_PARENT=$(mktemp -d "$APP_DIR/.compose-check.XXXXXX")
+CHECK_DIR=$CHECK_PARENT/$(basename "$APP_DIR")
+if ! { mkdir "$CHECK_DIR" && git archive "$NEW" | tar -x -C "$CHECK_DIR" && cp -p .env "$CHECK_DIR/.env"; }; then
+  rm -rf "$CHECK_PARENT"; log "ERROR: could not extract ${NEW:0:7} to check its Compose file; nothing was changed."; exit 1
+fi
+if ! docker compose --project-directory "$CHECK_DIR" -f "$CHECK_DIR/docker-compose.yml" config -q; then
+  rm -rf "$CHECK_PARENT"; log "ERROR: docker-compose.yml at ${NEW:0:7} is invalid with that commit's files; nothing was changed."; exit 1
 fi
 # The Compose project name decides which containers and named volumes (the database!) the stack uses. A commit that
 # changed it would start a second, empty stack beside the live one (which could keep answering the health checks),
 # and backups would then dump the wrong database. That is a manual migration, never an automatic deploy.
-project_name() { docker compose --project-directory "$APP_DIR" -f "$1" config 2>/dev/null | sed -n 's/^name: //p' | head -n 1; }
-CUR_PROJECT=$(project_name "$APP_DIR/docker-compose.yml") || CUR_PROJECT=""
-NEW_PROJECT=$(project_name "$TMPC") || NEW_PROJECT=""
-rm -f "$TMPC"
+project_name() { docker compose --project-directory "$1" -f "$1/docker-compose.yml" config 2>/dev/null | sed -n 's/^name: //p' | head -n 1; }
+CUR_PROJECT=$(project_name "$APP_DIR") || CUR_PROJECT=""
+NEW_PROJECT=$(project_name "$CHECK_DIR") || NEW_PROJECT=""
+rm -rf "$CHECK_PARENT"
 if [ -z "$CUR_PROJECT" ] || [ "$CUR_PROJECT" != "$NEW_PROJECT" ]; then
   log "ERROR: the Compose project name would change from '${CUR_PROJECT:-?}' to '${NEW_PROJECT:-?}'; nothing was changed."
   log "That moves the site to new containers and volumes: migrate by hand on the server, or keep the name."
