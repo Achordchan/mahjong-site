@@ -98,19 +98,19 @@ ATTEMPT=$(cat .deploy-attempt)
 
 # Backups hold customer data: readable by root only.
 TS=$(date +%Y%m%d-%H%M%S)
-# take_dump <timestamp>: dump the database to backups/db-predeploy-<timestamp>.sql.gz; returns non-zero on failure.
+# take_dump <timestamp>: dump the database to backups/predeploy-<timestamp>.sql.gz; returns non-zero on failure.
 # Explicit "|| exit 1" on each step: errexit does not apply inside a subshell whose status is tested.
 take_dump() (
   umask 077
   mkdir -p backups && chmod 700 backups || exit 1
   # Written under a temporary name and renamed only when the whole dump succeeded, so an interrupted dump is never
-  # mistaken for the newest db-predeploy-*.sql.gz.
+  # mistaken for the newest predeploy-*.sql.gz.
   trap 'rm -f "backups/.partial-$1.sql.gz"' EXIT
   # The password goes through MYSQL_PWD inside the container, never on a command line (visible in ps).
   docker compose exec -T db sh -c 'MYSQL_PWD="$MARIADB_PASSWORD" exec mariadb-dump -u"$MARIADB_USER" --single-transaction --quick "$MARIADB_DATABASE"' \
     | gzip > "backups/.partial-$1.sql.gz" || exit 1
-  mv "backups/.partial-$1.sql.gz" "backups/db-predeploy-$1.sql.gz" || exit 1
-  log "database backup backups/db-predeploy-$1.sql.gz"
+  mv "backups/.partial-$1.sql.gz" "backups/predeploy-$1.sql.gz" || exit 1
+  log "database backup backups/predeploy-$1.sql.gz"
 )
 dump_ok() { [ -f "$1" ] && [ -s "$1" ] && gzip -t "$1" 2>/dev/null; }
 db_up() { docker compose exec -T db healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1; }
@@ -143,13 +143,13 @@ fi
 # earlier attempt failed (even one whose plan had no steps, such as a docker-compose.yml-only change).
 # Created only when absent (an existing one was validated above).
 if [ ! -e .rollback-dump ]; then
-  echo "backups/db-predeploy-$TS.sql.gz" > .rollback-dump.tmp
+  echo "backups/predeploy-$TS.sql.gz" > .rollback-dump.tmp
   mv .rollback-dump.tmp .rollback-dump
 fi
 ROLLBACK_DUMP=$(cat .rollback-dump)
 # Keep only the newest KEEP_BACKUPS pre-deploy dumps (plus the rollback dump) so frequent deploys cannot fill the
 # disk (the nightly scripts/backup.sh keeps its own copies for 14 days).
-ls -1t backups/db-predeploy-*.sql.gz 2>/dev/null | { grep -vxF "$ROLLBACK_DUMP" || true; } | tail -n +$((KEEP_BACKUPS + 1)) | xargs -r rm -f
+ls -1t backups/predeploy-*.sql.gz 2>/dev/null | { grep -vxF "$ROLLBACK_DUMP" || true; } | tail -n +$((KEEP_BACKUPS + 1)) | xargs -r rm -f
 
 # Work to do = what changed since the last successful deploy, plus anything a failed deploy left pending
 # (.deploy-pending). Keeping the pending list matters when a later commit reverts a partly applied one: the diff

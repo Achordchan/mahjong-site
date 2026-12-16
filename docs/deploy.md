@@ -27,7 +27,7 @@ sites behind the host nginx. Rules: add only, never modify existing sites or con
 
 Every push to `main` (a merged pull request) runs `.github/workflows/deploy.yml`. It SSHes to the server with a
 deploy-only key, and the server runs `/usr/local/sbin/tilegather-deploy` (an installed copy of `scripts/deploy.sh`):
-database backup to `backups/db-predeploy-*.sql.gz` (root-only, only the newest 10 are kept), `git merge --ff-only`
+database backup to `backups/predeploy-*.sql.gz` (root-only, only the newest 10 are kept), `git merge --ff-only`
 to origin/main (it stops without changing anything if the server's commit is not in main), `docker compose up -d`,
 then only what changed since the last successful deploy (recorded in `.deployed-commit`, so a failed step is
 retried by the next deploy; steps a failed deploy did not finish stay listed in `.deploy-pending` and are redone
@@ -86,8 +86,8 @@ When `scripts/deploy.sh` changes, re-run the `git show` line by hand (the key ke
 ### Manual update
 
 `sudo /usr/local/sbin/tilegather-deploy`, or `sudo SSH_ORIGINAL_COMMAND='deploy full' /usr/local/sbin/tilegather-deploy`
-for a full sync. Without the script: `cd /opt/tilegather && git pull && docker compose up -d` (theme and mu-plugins
-are bind-mounted, so a pull is enough for PHP/CSS changes; opcache picks them up within 60 s).
+for a full sync. Always go through this command (never `git pull` and `docker compose up` by hand): it takes the
+deploy lock, refuses to run during an unfinished rollback, and does the backup, pending steps and page checks.
 
 ## Rollback
 
@@ -105,8 +105,9 @@ without it), as root:
   settings.
 - `tilegather-rollback full`: also restores the dump, so the previous state comes back exactly. It undoes orders
   and edits made since the dump was taken, so check first. The site goes offline (caddy and wordpress stopped, so
-  no visitor, admin or WP-Cron can write), the database is restored once MariaDB reports ready, the Redis object
-  cache is flushed, then the site is started and `/`, `/shop/`, `/guides/` must load completely with 200. Progress
+  no visitor, admin or WP-Cron can write), once MariaDB reports ready the database is emptied (so tables the
+  failed change created go too) and the dump loaded into it, the site's Redis object cache is flushed
+  (`redis-cli FLUSHALL` in its own container, which must answer `OK`), then the site is started and `/`, `/shop/`, `/guides/` must load completely with 200. Progress
   is kept in `.restore-in-progress`: while it exists, automatic deploys refuse to run, and a retry after the
   database was restored only restarts and checks the site (it never replays the dump over orders taken since). When
   everything passed, the failed attempt's state files and `.restore-in-progress` are removed and the next deploy
@@ -115,7 +116,8 @@ without it), as root:
 Both hold the deploy lock for the whole run (they refuse to start while a deploy runs, and no deploy can start until
 they finish) and stop at the first failure with `ROLLBACK INCOMPLETE`, keeping their state: fix the cause and run
 the same command again. They refuse when there is no failed attempt, including when the last deploy succeeded and
-only its clean-up was interrupted, and `code` refuses while a `full` rollback is unfinished. Afterwards revert the
+only its clean-up was interrupted, and `code` refuses while a `full` rollback is unfinished. If
+`.restore-in-progress` holds anything but `started` or `restored`, both refuse: check the database and site by hand. Afterwards revert the
 failed commit on `main` so the next deploy does not bring it back.
 
 If the kept dump from before a failed change goes missing or is damaged (or `.rollback-dump` itself is emptied), the next deploy stops and says so rather

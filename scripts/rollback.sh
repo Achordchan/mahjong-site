@@ -35,9 +35,15 @@ main() {
   base=$(sed -n 1p .deployed-commit)
   done_attempt=$(sed -n 2p .deployed-commit)
   attempt=$(cat .deploy-attempt 2>/dev/null || true)
-  if [ -e .restore-in-progress ]; then phase=$(cat .restore-in-progress); fi
-  if [ -n "$phase" ] && [ "$mode" = code ]; then
-    echo "a full rollback is unfinished (phase: $phase); finish it with: $0 full" >&2; exit 3
+  if [ -e .restore-in-progress ]; then
+    phase=$(cat .restore-in-progress)
+    if [ "$phase" != started ] && [ "$phase" != restored ]; then
+      # Unknown state: replaying the dump could overwrite orders taken after an earlier restore. A person decides.
+      echo ".restore-in-progress holds '$phase', not started or restored; check the database and site by hand" >&2; exit 3
+    fi
+    if [ "$mode" = code ]; then
+      echo "a full rollback is unfinished (phase: $phase); finish it with: $0 full" >&2; exit 3
+    fi
   fi
   if [ -z "$phase" ]; then
     if [ -z "$attempt" ] || [ ! -e .rollback-dump ]; then
@@ -75,8 +81,25 @@ main() {
       if [ "$i" = 30 ]; then echo "database not ready after 60 s" >&2; exit 1; fi
       sleep 2
     done
+    # Into an empty database: tables created after the dump (say by a plugin the failed change installed) must go too.
+    docker compose exec -T db sh -c 'MYSQL_PWD="$MARIADB_PASSWORD" exec mariadb -N -u"$MARIADB_USER" "$MARIADB_DATABASE"' <<'SQL'
+SET FOREIGN_KEY_CHECKS = 0;
+SET SESSION group_concat_max_len = 1000000;
+SET @t = (SELECT GROUP_CONCAT(CONCAT('`', REPLACE(table_name, '`', '``'), '`')) FROM information_schema.tables
+          WHERE table_schema = DATABASE());
+SET @s = IF(@t IS NULL, 'DO 0', CONCAT('DROP TABLE ', @t));
+PREPARE st FROM @s;
+EXECUTE st;
+DEALLOCATE PREPARE st;
+SQL
+    local left
+    left=$(docker compose exec -T db sh -c 'MYSQL_PWD="$MARIADB_PASSWORD" exec mariadb -N -u"$MARIADB_USER" -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE()" "$MARIADB_DATABASE"')
+    if [ "$left" != 0 ]; then echo "could not empty the database ($left tables left)" >&2; exit 1; fi
     gunzip -c "$dump" | docker compose exec -T db sh -c 'MYSQL_PWD="$MARIADB_PASSWORD" exec mariadb -u"$MARIADB_USER" "$MARIADB_DATABASE"'
-    docker compose --profile tools run --rm -T wpcli wp cache flush
+    # The object cache lives in the site's own Redis container (WP_REDIS_HOST=redis); clear it there directly.
+    local flushed
+    flushed=$(docker compose exec -T redis redis-cli FLUSHALL)
+    if [ "$flushed" != OK ]; then echo "Redis flush failed: $flushed" >&2; exit 1; fi
     echo restored > .restore-in-progress.tmp
     mv .restore-in-progress.tmp .restore-in-progress
   else

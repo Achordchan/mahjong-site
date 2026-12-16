@@ -17,8 +17,9 @@ docker compose exec -T db sh -c 'MYSQL_PWD="$MARIADB_PASSWORD" exec mariadb-dump
 mv "backups/.partial-db-$TS.sql.gz" "backups/db-$TS.sql.gz"
 docker compose exec -T wordpress tar -C /var/www/html/wp-content -czf - uploads > "backups/.partial-uploads-$TS.tgz"
 mv "backups/.partial-uploads-$TS.tgz" "backups/uploads-$TS.tgz"
-# Only the nightly files: db-predeploy-*.sql.gz belong to scripts/deploy.sh, which keeps its own count and must
-# never lose the dump a failed deploy still needs.
-find backups -maxdepth 1 -name 'db-*.sql.gz' ! -name 'db-predeploy-*' -mtime +14 -delete
+# Only the nightly files. Pre-deploy dumps (predeploy-*.sql.gz, deliberately not named db-*) belong to
+# scripts/deploy.sh, which keeps its own count and must never lose the dump a failed deploy still needs; older
+# versions of this script, which a code rollback can bring back, match only db-*.sql.gz and so leave them alone too.
+find backups -maxdepth 1 -name 'db-*.sql.gz' -mtime +14 -delete
 find backups -maxdepth 1 -name 'uploads-*.tgz' -mtime +14 -delete
 echo "backup ok $TS"
