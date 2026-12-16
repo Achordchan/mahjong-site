@@ -48,6 +48,7 @@ trap 'rm -f "${TMPFILES[@]}"' EXIT
 STACK_CHECK='
 import json, os, sys
 old_cfg, new_cfg = (json.load(open(p)) for p in sys.argv[1:3]); app = os.path.realpath(sys.argv[3])
+tracked = set(open(sys.argv[4]).read().split("\0")) - {""}
 def entries(cfg):
     """Every mount of every service as {service: {target: identity}}: named volumes by resolved name and normalized
     subpath, binds by real path, configs and secrets by source; anonymous volumes and tmpfs are private storage."""
@@ -97,23 +98,30 @@ for svc, mounts in new.items():
     for t, i in mounts.items():
         if old.get(svc, {}).get(t) != i and any(t.startswith(p.rstrip("/") + "/") for p in mounts if p != t):
             bad.append("%s %s is a new mount beneath another mount" % (svc, t))
+for svc, mounts in new.items():
+    for t, i in mounts.items():
+        if in_checkout(i) and old.get(svc, {}).get(t) != i and os.path.relpath(i[1], app) not in tracked:
+            bad.append("%s %s binds ./%s, which is not in the commit (server-local data does not belong in the checkout)"
+                       % (svc, t, os.path.relpath(i[1], app)))
 if bad:
     print("; ".join(sorted(set(bad)))); sys.exit(1)
 '
 # stack_check <compose file>: prints what the configuration in that file breaks, and fails, if anything. Run in
 # $(...), so it removes its own temporary files.
 stack_check() {
-  local new old yml rc=0
-  new=$(mktemp); old=$(mktemp); yml=$(mktemp "$APP_DIR/.compose-check.XXXXXX.yml")
+  local new old yml paths rc=0
+  new=$(mktemp); old=$(mktemp); paths=$(mktemp); yml=$(mktemp "$APP_DIR/.compose-check.XXXXXX.yml")
   if ! docker compose --project-directory "$APP_DIR" -f "$1" --profile '*' config --format json > "$new"; then
     echo "docker compose config failed"; rc=1
   elif ! git show "$BASE:docker-compose.yml" > "$yml" \
     || ! docker compose --project-directory "$APP_DIR" -f "$yml" --profile '*' config --format json > "$old"; then
     echo "cannot read the configuration of the last deploy ${BASE:0:7}"; rc=1
+  elif ! git ls-tree -r -t -z --name-only "$M" > "$paths"; then
+    echo "cannot list the files of ${M:0:7}"; rc=1
   else
-    python3 -I -c "$STACK_CHECK" "$old" "$new" "$APP_DIR" || rc=1
+    python3 -I -c "$STACK_CHECK" "$old" "$new" "$APP_DIR" "$paths" || rc=1
   fi
-  rm -f "$new" "$old" "$yml"
+  rm -f "$new" "$old" "$paths" "$yml"
   return $rc
 }
 
@@ -187,14 +195,24 @@ if [ -z "$RESUME" ]; then
   echo "backup: backups/$ID.sql.gz and backups/$ID-uploads.tgz"
 fi
 
+# A write-free cutover: the lock keeps deploys and backups out, but customers, administrators and WP-Cron write to
+# the database through the running stack. Every container of the stack, under the last deploy's configuration and
+# under the new one (a retry may find either running), is stopped before the shell opens, so the data is copied
+# with nothing writing to it and MariaDB's files are at rest; the site is down until the migration starts it again.
+OLD_YML=$(mktemp "$APP_DIR/.compose-check.XXXXXX.yml"); TMPFILES+=("$OLD_YML")
+git show "$BASE:docker-compose.yml" > "$OLD_YML" || stop "cannot read docker-compose.yml of ${BASE:0:7}; nothing was changed"
+docker compose --project-directory "$APP_DIR" -f "$OLD_YML" --profile '*' stop \
+  && docker compose --project-directory "$APP_DIR" -f "$CHECK" --profile '*' stop \
+  || stop "could not stop the stack; check docker compose ps and run $0 $M again"
 if [ -z "$RESUME" ]; then
   printf '%s\n%s\n' "$M" "$ID" > .migrate-in-progress.tmp
   mv .migrate-in-progress.tmp .migrate-in-progress
 fi
 [ "$HEAD" = "$M" ] || git merge --ff-only --no-overwrite-ignore --quiet "$M"
-echo "Checkout at ${M:0:7}; the deploy lock is held. Migrate now in this shell: copy and check the data, then"
-echo "docker compose up -d --remove-orphans. Do not edit tracked files or move the checkout. Leave with 'exit' when"
-echo "done, or 'exit 1' to stop without recording."
+echo "Checkout at ${M:0:7}; the deploy lock is held and the stack is stopped (the site is down). Migrate now in"
+echo "this shell: copy the data with no container running, then docker compose up -d --remove-orphans and check"
+echo "the site. Do not edit tracked files or move the checkout. Leave with 'exit' when done, or 'exit 1' to stop"
+echo "without recording (the stack then stays as you left it)."
 bash -i || stop "the migration shell exited with an error: not recorded. Run $0 $M again, or abandon the migration (docs/deploy.md)"
 
 # What runs must be what gets recorded: the checkout exactly at the commit, with no tracked file changed.
