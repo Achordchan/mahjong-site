@@ -19,7 +19,16 @@
 #
 # The whole body is in main(), so bash has read all of it before anything on disk changes.
 set -euo pipefail
-trap 'rc=$?; case "$rc" in 0|3|64|75) ;; *) echo "ROLLBACK INCOMPLETE (exit $rc): state kept; fix the cause and run the same command again" >&2 ;; esac' EXIT
+# A new rollback generation (.rollback-generation) is written before anything changes and again on exit, while the
+# deploy lock is still held: a deploy that read the generation at any point before this rollback released the lock
+# sees it changed once it gets the lock, and stops instead of re-applying the commit being rolled back.
+GEN_PATH=""
+bump_generation() {
+  [ -n "$GEN_PATH" ] || return 0
+  echo "$(date +%Y%m%d%H%M%S)-$$-$RANDOM" > "$GEN_PATH.tmp" && mv "$GEN_PATH.tmp" "$GEN_PATH"
+}
+trap 'rc=$?; bump_generation || echo "could not update .rollback-generation" >&2
+case "$rc" in 0|3|64|75) ;; *) echo "ROLLBACK INCOMPLETE (exit $rc): state kept; fix the cause and run the same command again" >&2 ;; esac' EXIT
 
 main() {
   local mode=${1:-}
@@ -56,10 +65,9 @@ main() {
     fi
   fi
   git cat-file -e "$base^{commit}"
-  # A new generation before anything changes: a deploy that queued for the lock before or during this rollback sees
-  # it changed and stops instead of re-applying the commit being rolled back.
-  echo "$(date +%Y%m%d%H%M%S)-$$-$RANDOM" > .rollback-generation.tmp
-  mv .rollback-generation.tmp .rollback-generation
+  # From here on this rollback counts: new generation now, and again on exit (see bump_generation).
+  GEN_PATH="$APP_DIR/.rollback-generation"
+  bump_generation
 
   if [ "$mode" = code ]; then
     git reset --hard "$base"

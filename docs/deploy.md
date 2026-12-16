@@ -88,12 +88,15 @@ echo "[<server-ip>]:<port> $(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)"
 # Nightly backup from the installed copy. The log directory must exist before cron can open the log.
 install -d -m 700 -o root -g root /opt/tilegather/backups
 # root's crontab also holds the other services' jobs: save it first, only write it back if that worked, and remove
-# only Tilegather's own lines (the old one that ran scripts/backup.sh in /opt/tilegather, and any earlier
-# tilegather-backup line, so re-running this leaves exactly one).
-crontab -l > /root/crontab.bak-$(date +%Y%m%d) \
-  && { grep -v -e 'tilegather-backup' -e '/opt/tilegather.*scripts/backup\.sh' /root/crontab.bak-$(date +%Y%m%d)
+# only Tilegather's own two exact commands: the old `cd /opt/tilegather && sh scripts/backup.sh` (also with bash or
+# ./) and a line that runs /usr/local/sbin/tilegather-backup, so re-running this leaves exactly one. Check the
+# printed diff: only those lines may differ.
+B=/root/crontab.bak-$(date +%Y%m%d-%H%M%S)
+crontab -l > "$B" \
+  && { grep -Ev -e '^[^#]*[[:space:]]cd /opt/tilegather[[:space:]]*&&[[:space:]]*((sh|bash)[[:space:]]+)?(\./)?scripts/backup\.sh([[:space:]]|$)' \
+                -e '^[^#]*[[:space:]]/usr/local/sbin/tilegather-backup([[:space:]]|$)' "$B"
        echo '30 3 * * * /usr/local/sbin/tilegather-backup >> /opt/tilegather/backups/backup.log 2>&1'; } | crontab - \
-  && crontab -l | grep -c tilegather-backup   # prints 1
+  && diff "$B" <(crontab -l)
 ```
 
 Then in GitHub: Settings > Environments > New environment `production`, set "Deployment branches and tags" to
