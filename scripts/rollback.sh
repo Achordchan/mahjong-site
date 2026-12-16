@@ -84,27 +84,19 @@ main() {
     flushed=$(docker compose exec -T redis redis-cli FLUSHALL) || frc=$?
     if [ "$frc" != 0 ] || [ "$flushed" != OK ]; then echo "Redis flush failed (exit $frc): $flushed" >&2; exit 1; fi
   }
-  # env_get KEY: the value of KEY in ./.env, read the way Docker Compose reads it and never run as shell code (values
-  # such as SITE_TAGLINE=American mahjong accessories are fine unquoted there). The last assignment wins; an optional
-  # "export " prefix, surrounding quotes and a " #" comment after an unquoted value are dropped. Prints nothing if unset.
-  env_get() {
-    awk -v k="$1" '
-      { sub(/\r$/, "") }
-      $0 ~ ("^[[:space:]]*(export[[:space:]]+)?" k "[[:space:]]*=") {
-        v = $0; sub(/^[^=]*=[[:space:]]*/, "", v)
-        if (v ~ /^"/) { v = substr(v, 2); sub(/".*$/, "", v) }
-        else if (v ~ /^'\''/) { v = substr(v, 2); sub(/'\''.*$/, "", v) }
-        else { sub(/[[:space:]]+#.*$/, "", v); sub(/[[:space:]]+$/, "", v) }
-        val = v; found = 1
-      }
-      END { if (found) print val }' .env
-  }
   # Every docker compose call uses exactly this file: no automatic discovery of compose.yaml & co., no override files,
   # whatever the checkout or .env holds (Compose gives the environment precedence over .env).
   export COMPOSE_FILE=docker-compose.yml
+  # env_get KEY: the value Docker Compose itself resolves for KEY from ./.env (its dotenv parsing and ${VAR}
+  # interpolation, environment taking precedence), via "docker compose config --environment". .env is never run as
+  # shell code. Only the requested key is printed; the rest (passwords) stays in the pipe. Prints nothing if unset.
+  env_get() {
+    docker compose config --environment | awk -v k="$1" 'index($0, k "=") == 1 { v = substr($0, length(k) + 2) } END { print v }'
+  }
   if [ ! -f .env ]; then echo "$APP_DIR/.env is missing; nothing was changed" >&2; exit 3; fi
   local port
-  port=$(env_get BIND_PORT); port=${port:-38090}
+  if ! port=$(env_get BIND_PORT); then echo "docker compose config --environment failed; nothing was changed" >&2; exit 3; fi
+  port=${port:-38090}
   case "$port" in *[!0-9]*) echo "BIND_PORT in .env is not a port number; nothing was changed" >&2; exit 3 ;; esac
 
   local base done_attempt attempt dump phase="" i

@@ -89,29 +89,22 @@ wpcli_clear() {
   esac
 }
 if ! wpcli_clear; then echo "ERROR: nothing was changed; deploy again once it is cleared."; exit 1; fi
-# env_get KEY: the value of KEY in ./.env, read the way Docker Compose reads it and never run as shell code (values
-# such as SITE_TAGLINE=American mahjong accessories are fine unquoted there). The last assignment wins; an optional
-# "export " prefix, surrounding quotes and a " #" comment after an unquoted value are dropped. Prints nothing if unset.
-env_get() {
-  awk -v k="$1" '
-    { sub(/\r$/, "") }
-    $0 ~ ("^[[:space:]]*(export[[:space:]]+)?" k "[[:space:]]*=") {
-      v = $0; sub(/^[^=]*=[[:space:]]*/, "", v)
-      if (v ~ /^"/) { v = substr(v, 2); sub(/".*$/, "", v) }
-      else if (v ~ /^'\''/) { v = substr(v, 2); sub(/'\''.*$/, "", v) }
-      else { sub(/[[:space:]]+#.*$/, "", v); sub(/[[:space:]]+$/, "", v) }
-      val = v; found = 1
-    }
-    END { if (found) print val }' .env
-}
 # Every docker compose call uses exactly this file: no automatic discovery of compose.yaml & co., no override files,
 # whatever the checkout or .env holds (Compose gives the environment precedence over .env).
 export COMPOSE_FILE=docker-compose.yml
 log() { echo "[$(date -u +%H:%M:%S)] $*"; }
+# env_get KEY: the value Docker Compose itself resolves for KEY from ./.env (its dotenv parsing and ${VAR}
+# interpolation, environment taking precedence), via "docker compose config --environment". .env is never run as
+# shell code. Only the requested key is printed; the rest (passwords) stays in the pipe. Prints nothing if unset.
+env_get() {
+  docker compose config --environment | awk -v k="$1" 'index($0, k "=") == 1 { v = substr($0, length(k) + 2) } END { print v }'
+}
 if [ ! -f .env ]; then log "ERROR: $APP_DIR/.env is missing; nothing was changed."; exit 1; fi
 # The public address the health check uses before a deploy counts as successful, and the stack's local port.
-SITE_URL=$(env_get SITE_URL)
-BIND_PORT=$(env_get BIND_PORT); BIND_PORT=${BIND_PORT:-38090}
+if ! SITE_URL=$(env_get SITE_URL) || ! BIND_PORT=$(env_get BIND_PORT); then
+  log "ERROR: docker compose config --environment failed (see above); nothing was changed."; exit 1
+fi
+BIND_PORT=${BIND_PORT:-38090}
 if [ -z "$SITE_URL" ]; then log "ERROR: SITE_URL is not set in .env; nothing was changed."; exit 1; fi
 case "$BIND_PORT" in *[!0-9]*) log "ERROR: BIND_PORT in .env is not a port number; nothing was changed."; exit 1 ;; esac
 if [ -e .restore-in-progress ]; then
@@ -177,6 +170,21 @@ for c in "$OLD" "$BASE"; do
     exit 1
   fi
 done
+# Server-local files (.env with the credentials, backups/, the deploy state files…) are untracked and ignored, and
+# Git's checkout may overwrite ignored files. A commit that starts tracking any path the server's .gitignore ignores
+# (a force-added .env, say) is refused before anything changes; the update below also uses --no-overwrite-ignore.
+IGNORED_ADDED=""
+if ! git diff --no-renames --name-only --diff-filter=A -z "$OLD" "$NEW" > "$APP_DIR/.compose-check.added"; then
+  rm -f "$APP_DIR/.compose-check.added"; log "ERROR: git diff failed listing the files ${NEW:0:7} adds; nothing was changed."; exit 1
+fi
+irc=0
+IGNORED_ADDED=$(git check-ignore --no-index -z --stdin < "$APP_DIR/.compose-check.added" | tr '\0' ' ') || irc=$?
+rm -f "$APP_DIR/.compose-check.added"; IGNORED_ADDED=${IGNORED_ADDED% }
+case $irc in
+  0) log "ERROR: ${NEW:0:7} tracks server-local (ignored) files: $IGNORED_ADDED; nothing was changed."; exit 1 ;;
+  1) ;;
+  *) log "ERROR: git check-ignore failed ($irc); nothing was changed."; exit 1 ;;
+esac
 
 # Recorded before any other attempt state, so the leftovers check above can always tell whose state it is.
 if [ ! -s .deploy-attempt ]; then
@@ -280,7 +288,7 @@ on_exit() {
 }
 trap on_exit EXIT
 
-git merge --ff-only --quiet "$NEW"
+git merge --ff-only --no-overwrite-ignore --quiet "$NEW"
 if [ "$(git rev-parse HEAD)" != "$NEW" ]; then log "ERROR: checkout is not at ${NEW:0:7} after the update"; exit 1; fi
 
 RECREATE=()

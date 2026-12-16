@@ -87,6 +87,9 @@ done
 # The deploy's health check fetches the public site from this server: this must print 200 (if Cloudflare
 # challenges the server, add a WAF skip rule for the server's own IP).
 curl -s -o /dev/null -w '%{http_code}\n' -L https://tilegather.com/
+# deploy and rollback read SITE_URL and BIND_PORT as Compose resolves them; this must print both (update Docker
+# Compose if "config --environment" is unknown):
+docker compose -f docker-compose.yml config --environment | grep -E '^(SITE_URL|BIND_PORT)='
 ssh-keygen -t ed25519 -N '' -C 'github-actions-tilegather-deploy' -f /root/.ssh/tilegather_deploy
 echo "restrict,command=\"/usr/local/sbin/tilegather-deploy\" $(cat /root/.ssh/tilegather_deploy.pub)" >> /root/.ssh/authorized_keys
 # DEPLOY_KNOWN_HOSTS, read from the server's own host key (not from a network scan):
