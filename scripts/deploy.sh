@@ -179,6 +179,14 @@ for c in "$OLD" "$BASE"; do
     exit 1
   fi
 done
+# Paths reserved for the server whatever any .gitignore says: .env (but .env.example), backups/ and the deploy,
+# rollback and check state files. A commit that tracks one of them is refused before anything changes (a .gitignore
+# that stopped ignoring them would not stop the check below).
+NEW_TREE=$(git ls-tree -r --name-only "$NEW")
+RESERVED=$(printf '%s\n' "$NEW_TREE" | grep -Ex '\.env|backups/.*|\.deploy\.lock|\.(deployed-commit|deploy-pending|deploy-attempt|rollback-dump|rollback-generation|restore-in-progress)(\.tmp)?|\.compose-check\..*' || true)
+if [ -n "$RESERVED" ]; then
+  log "ERROR: ${NEW:0:7} tracks paths reserved for the server: $(echo $RESERVED); nothing was changed."; exit 1
+fi
 # Server-local files (.env with the credentials, backups/, the deploy state files…) are untracked and ignored, and
 # Git's checkout may overwrite ignored files. A commit that starts tracking any path the server's .gitignore ignores
 # (a force-added .env, say) is refused before anything changes; the update below also uses --no-overwrite-ignore.
