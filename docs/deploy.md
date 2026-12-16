@@ -76,9 +76,9 @@ boundary: keep the repository owner as the only person who can push or merge.
 # Do not git pull first: the first automatic deploy compares against the commit the server is on now.
 # (Before the pull request that adds deploy.sh is merged, fetch its branch instead of main.)
 cd /opt/tilegather && git fetch origin main
-# Install (and later update) the forced-command deploy script, the rollback script and the nightly backup outside
+# Install (and later update) the forced-command deploy script, the rollback and migration scripts and the nightly backup outside
 # the checkout (a code rollback must not bring back older copies), atomically: a failed read never truncates a live copy.
-for f in deploy rollback backup; do
+for f in deploy rollback backup migrate; do
   git show "FETCH_HEAD:scripts/$f.sh" > "/usr/local/sbin/.tilegather-$f.new" \
     && bash -n "/usr/local/sbin/.tilegather-$f.new" && chmod 755 "/usr/local/sbin/.tilegather-$f.new" \
     && mv -f "/usr/local/sbin/.tilegather-$f.new" "/usr/local/sbin/tilegather-$f" \
@@ -125,7 +125,7 @@ Then in GitHub: Settings > Environments > New environment `production`, set "Dep
 
 `restrict` turns off port forwarding, agent forwarding and terminals; `command=` makes the key run only the deploy,
 which accepts nothing but `deploy [<sha>] [full]`. To revoke: delete that line from `/root/.ssh/authorized_keys`.
-When `scripts/deploy.sh`, `rollback.sh` or `backup.sh` changes, re-run the install loop by hand (the server keeps
+When `scripts/deploy.sh`, `rollback.sh`, `backup.sh` or `migrate.sh` changes, re-run the install loop by hand (the server keeps
 running the old copies until then).
 
 ### Manual update
@@ -142,26 +142,21 @@ rejects with that commit's files and the server's `.env`, changes the Compose pr
 named-volume mount (database, WordPress files, Caddy certificates) at another volume, or drops, moves or changes
 the kind of a live bind mount (wpcli's `/scripts` and `/content`, theme, mu-plugins, PHP and Caddy configuration),
 or adds a new mount beneath a live one (say under `/content` or `/var/www/html`). Those are migrations, done by hand
-on the server. Mounts are compared with the last successful deploy (line 1 of `.deployed-commit`), so a finished
-migration must record its commit there, or every later deploy keeps refusing:
+on the server with the installed copy of `scripts/migrate.sh`, as root in a terminal:
 
 ```
-/usr/local/sbin/tilegather-backup                 # backup first: it takes the deploy lock itself
-flock -x /opt/tilegather/.deploy.lock bash        # a shell holding the lock; deploys and backups wait meanwhile
-cd /opt/tilegather
-# Only from a clean state: no failed deploy or rollback pending, checkout at the last successful deploy.
-[ ! -e .deploy-attempt ] && [ ! -e .restore-in-progress ] && [ -z "$(git status --porcelain --untracked-files=no)" ] \
-  && [ "$(git rev-parse HEAD)" = "$(sed -n 1p .deployed-commit)" ] && echo "clean: go on" || echo "STOP: not clean"
-git fetch origin main && git merge --ff-only <migration-commit>   # the commit with the new Compose configuration
-# ... migrate (copy data between volumes, docker compose up -d --remove-orphans, ...) and check the site ...
-# Only once the site works on the migrated stack: record the commit as the last successful deploy.
-printf '%s\n%s\n' "$(git rev-parse HEAD)" "manual-$(date +%Y%m%d%H%M%S)" > .deployed-commit.tmp \
-  && mv .deployed-commit.tmp .deployed-commit
-exit                                              # releases the lock
+tilegather-migrate <commit>   # the pushed commit with the new docker-compose.yml
 ```
 
-Push the migration commit to `main` before or during this: its automatic deploy waits for the lock, then finds the
-server already at that commit and only re-runs its checks; later deploys compare against the migrated configuration.
+Mounts are compared with the last successful deploy (line 1 of `.deployed-commit`), so the migration must end by
+recording its commit there; the script does that, and only when everything before it worked. It refuses, changing
+nothing, unless the commit is on `main`, directly extends the last successful deploy and changes nothing but
+`docker-compose.yml` (deploy content, theme or setup changes normally first, so none is skipped), and no failed
+deploy or rollback is pending. It then runs the nightly backup, takes the deploy lock (deploys and backups wait),
+fast-forwards the checkout and opens a shell: migrate there (copy the data, `docker compose up -d --remove-orphans`,
+check the site) and `exit`. Only if `/`, `/shop/` and `/guides/` then load does it record the commit; otherwise it
+stops and says so (fix and run it again, or undo the migration and reset the checkout to the last deploy). The
+migration commit's own automatic deploy waits for the lock and then finds the server already at that commit.
 
 ## Rollback
 
