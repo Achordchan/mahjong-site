@@ -1,20 +1,25 @@
 #!/bin/bash
-# Roll the server back after a failed deploy (see Rollback in docs/deploy.md). Run as root on the server:
-#   bash /opt/tilegather/scripts/rollback.sh code   # code and containers back to the last successful deploy
-#   bash /opt/tilegather/scripts/rollback.sh full   # code, containers, database and cache, exactly as before the change
-# Both hold the deploy lock for the whole run (refusing to start while a deploy runs, and keeping deploys out until
-# done) and stop at the first failure. Then revert the failed commit on main so the next deploy does not bring it back.
+# Roll the server back after a failed deploy (see Rollback in docs/deploy.md). Installed outside the checkout as
+# /usr/local/sbin/tilegather-rollback (like the deploy script), so it survives resetting the checkout to a commit
+# that does not contain it. Run as root:
+#   tilegather-rollback code   # code and containers back to the last successful deploy
+#   tilegather-rollback full   # code, containers, database and cache, exactly as before the failed change
+# Both hold the deploy lock for the whole run (refusing to start while a deploy runs) and stop at the first failure.
+# Afterwards revert the failed commit on main so the next deploy does not bring it back.
 #
 # code: the failed attempt's pending steps stay, so the next deploy re-imports the reverted content.
 # full: also restores the dump taken before the failed change. It undoes orders and edits made since that dump, so
-#   check first. The site is taken offline (caddy and wordpress stopped: no visitors, admins or WP-Cron can write)
-#   while the database is restored and the cache flushed, then brought back and checked. Only when all of that
-#   succeeded are the failed attempt's state files removed; on any failure they stay and the site may stay offline
-#   until the cause is fixed and the script is run again.
+#   check first. Progress is kept in .restore-in-progress, and scripts/deploy.sh refuses to run while that file
+#   exists, so a half-finished restore is never deployed over:
+#     started  -> site offline (caddy and wordpress stopped: no visitor, admin or WP-Cron writes), database restored,
+#                 Redis cache flushed; a retry repeats this from the start (the database was not serving traffic)
+#     restored -> database and cache are done; a retry only starts the containers and checks the pages, so orders
+#                 taken after the site came back are never overwritten by replaying the dump
+#   Only when /, /shop/ and /guides/ return 200 are the failed attempt's state files and .restore-in-progress removed.
 #
-# The whole body is in main(), so bash has read all of it before git reset rewrites this file.
+# The whole body is in main(), so bash has read all of it before anything on disk changes.
 set -euo pipefail
-trap 'rc=$?; [ "$rc" = 0 ] || [ "$rc" = 3 ] || [ "$rc" = 64 ] || [ "$rc" = 75 ] || echo "ROLLBACK INCOMPLETE (exit $rc): state files kept; fix the cause and run it again before deploying" >&2' EXIT
+trap 'rc=$?; case "$rc" in 0|3|64|75) ;; *) echo "ROLLBACK INCOMPLETE (exit $rc): state kept; fix the cause and run the same command again" >&2 ;; esac' EXIT
 
 main() {
   local mode=${1:-}
@@ -26,17 +31,23 @@ main() {
   # shellcheck disable=SC1091
   . ./.env
 
-  local base done_attempt attempt dump
+  local base done_attempt attempt dump phase="" i
   base=$(sed -n 1p .deployed-commit)
   done_attempt=$(sed -n 2p .deployed-commit)
   attempt=$(cat .deploy-attempt 2>/dev/null || true)
-  if [ -z "$attempt" ] || [ ! -e .rollback-dump ]; then
-    echo "no failed deploy to roll back (no attempt in progress)" >&2; exit 3
+  if [ -e .restore-in-progress ]; then phase=$(cat .restore-in-progress); fi
+  if [ -n "$phase" ] && [ "$mode" = code ]; then
+    echo "a full rollback is unfinished (phase: $phase); finish it with: $0 full" >&2; exit 3
   fi
-  if [ "$attempt" = "$done_attempt" ]; then
-    echo "the last deploy ($(cut -c1-7 <<<"$base")) succeeded; only its clean-up was interrupted. Nothing to roll back;" >&2
-    echo "the next deploy clears its leftover state." >&2
-    exit 3
+  if [ -z "$phase" ]; then
+    if [ -z "$attempt" ] || [ ! -e .rollback-dump ]; then
+      echo "no failed deploy to roll back (no attempt in progress)" >&2; exit 3
+    fi
+    if [ "$attempt" = "$done_attempt" ]; then
+      echo "the last deploy (${base:0:7}) succeeded; only its clean-up was interrupted. Nothing to roll back;" >&2
+      echo "the next deploy clears its leftover state." >&2
+      exit 3
+    fi
   fi
   git cat-file -e "$base^{commit}"
 
@@ -48,30 +59,48 @@ main() {
     return 0
   fi
 
-  dump=$(cat .rollback-dump)
-  [ -f "$dump" ] && [ -s "$dump" ] && gzip -t "$dump" || { echo "rollback dump '$dump' is missing or damaged" >&2; exit 1; }
-  echo "taking the site offline"
-  docker compose stop caddy wordpress
-  git reset --hard "$base"
-  docker compose up -d db redis
-  gunzip -c "$dump" | docker compose exec -T db sh -c 'MYSQL_PWD="$MARIADB_PASSWORD" exec mariadb -u"$MARIADB_USER" "$MARIADB_DATABASE"'
-  docker compose --profile tools run --rm -T wpcli wp cache flush
+  if [ "$phase" != restored ]; then
+    dump=$(cat .rollback-dump)
+    if ! { [ -f "$dump" ] && [ -s "$dump" ] && gzip -t "$dump"; }; then
+      echo "rollback dump '$dump' is missing or damaged" >&2; exit 1
+    fi
+    echo started > .restore-in-progress.tmp
+    mv .restore-in-progress.tmp .restore-in-progress
+    echo "taking the site offline"
+    docker compose stop caddy wordpress
+    git reset --hard "$base"
+    docker compose up -d db redis
+    for i in $(seq 1 30); do
+      if docker compose exec -T db healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1; then break; fi
+      if [ "$i" = 30 ]; then echo "database not ready after 60 s" >&2; exit 1; fi
+      sleep 2
+    done
+    gunzip -c "$dump" | docker compose exec -T db sh -c 'MYSQL_PWD="$MARIADB_PASSWORD" exec mariadb -u"$MARIADB_USER" "$MARIADB_DATABASE"'
+    docker compose --profile tools run --rm -T wpcli wp cache flush
+    echo restored > .restore-in-progress.tmp
+    mv .restore-in-progress.tmp .restore-in-progress
+  else
+    echo "database already restored by an earlier run; starting the site and checking it"
+    git reset --hard "$base"
+  fi
   echo "bringing the site back"
   docker compose up -d
   docker compose up -d --force-recreate --no-deps caddy wordpress
-  local path code i
+  local path code ok
   for path in / /shop/ /guides/; do
-    code=000
+    ok=no
     for i in $(seq 1 12); do
-      code=$(curl -s --connect-timeout 5 --max-time 20 -o /dev/null -w '%{http_code}' -H 'Host: tilegather.com' \
-        -H 'X-Forwarded-Proto: https' "http://127.0.0.1:${BIND_PORT:-38090}$path" || true)
-      [ "$code" = 200 ] && break
+      # Both a complete transfer (curl exit 0) and HTTP 200: a 200 header followed by a cut-off body is a failure.
+      if code=$(curl -s --connect-timeout 5 --max-time 20 -o /dev/null -w '%{http_code}' -H 'Host: tilegather.com' \
+          -H 'X-Forwarded-Proto: https' "http://127.0.0.1:${BIND_PORT:-38090}$path") && [ "$code" = 200 ]; then
+        ok=yes; break
+      fi
       sleep 5
     done
-    [ "$code" = 200 ] || { echo "page $path returns $code after the rollback" >&2; exit 1; }
+    if [ "$ok" != yes ]; then echo "page $path does not load after the rollback" >&2; exit 1; fi
   done
-  rm -f .deploy-pending .rollback-dump .deploy-attempt
-  echo "rolled back to ${base:0:7} with $dump (/, /shop/, /guides/ return 200)"
+  rm -f .deploy-pending .rollback-dump .deploy-attempt .restore-in-progress
+  echo "rolled back to ${base:0:7} (/, /shop/, /guides/ return 200)"
 }
 
 main "$@"

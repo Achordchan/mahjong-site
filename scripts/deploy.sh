@@ -5,8 +5,8 @@
 # GitHub Actions reaches this through a dedicated SSH key whose authorized_keys line forces this command, so
 # that key can run nothing else. The forced command points at an installed copy outside the repo
 # (/usr/local/sbin/tilegather-deploy): pulling a new version of this file does not change what the key may run.
-# Install or update the copy by hand without moving the checkout, with the atomic temp-file-then-rename command in
-# docs/deploy.md (a failed read must never truncate the installed copy).
+# Install or update the copy (and scripts/rollback.sh as /usr/local/sbin/tilegather-rollback) by hand without moving
+# the checkout, with the atomic temp-file-then-rename command in docs/deploy.md.
 #
 # Trust boundary: this runs as root and applies the repository's docker-compose.yml, so whoever can push to main
 # controls the server. Only the owner can push to main; keep it that way (see docs/deploy.md).
@@ -44,6 +44,11 @@ exec 9>"$APP_DIR/.deploy.lock"
 if ! flock -n 9; then echo "another deploy is running"; exit 75; fi
 . ./.env
 log() { echo "[$(date -u +%H:%M:%S)] $*"; }
+if [ -e .restore-in-progress ]; then
+  log "ERROR: a full database rollback is unfinished ($(cat .restore-in-progress)); nothing was changed."
+  log "Finish it on the server with: tilegather-rollback full"
+  exit 1
+fi
 
 if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
   log "ERROR: tracked files changed on the server; refusing to deploy over them"; git status --short --untracked-files=no; exit 1
@@ -177,7 +182,7 @@ on_exit() {
   local rc=$?
   [ "$rc" = 0 ] && return 0
   log "ERROR: deploy failed (exit $rc). Pending steps stay in .deploy-pending and are retried by the next deploy."
-  log "Roll back to ${BASE:0:7} with: bash $APP_DIR/scripts/rollback.sh code   (or full, to restore the database too)"
+  log "Roll back to ${BASE:0:7} on the server with: tilegather-rollback code   (or full, to restore the database too)"
   log "Database from before this change (kept until a deploy succeeds): $APP_DIR/$ROLLBACK_DUMP"
   log "Reverting the commit does not unpublish content it imported; see Rollback in docs/deploy.md."
   exit "$rc"

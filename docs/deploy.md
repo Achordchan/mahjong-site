@@ -59,11 +59,14 @@ boundary: keep the repository owner as the only person who can push or merge.
 # Do not git pull first: the first automatic deploy compares against the commit the server is on now.
 # (Before the pull request that adds deploy.sh is merged, fetch its branch instead of main.)
 cd /opt/tilegather && git fetch origin main
-# Install (and later update) the forced-command script atomically: a failed read never truncates the live copy.
-git show FETCH_HEAD:scripts/deploy.sh > /usr/local/sbin/.tilegather-deploy.new \
-  && bash -n /usr/local/sbin/.tilegather-deploy.new && chmod 755 /usr/local/sbin/.tilegather-deploy.new \
-  && mv -f /usr/local/sbin/.tilegather-deploy.new /usr/local/sbin/tilegather-deploy \
-  || { rm -f /usr/local/sbin/.tilegather-deploy.new; echo "deploy script NOT installed"; }
+# Install (and later update) the forced-command deploy script and the rollback script outside the checkout,
+# atomically: a failed read never truncates a live copy.
+for f in deploy rollback; do
+  git show "FETCH_HEAD:scripts/$f.sh" > "/usr/local/sbin/.tilegather-$f.new" \
+    && bash -n "/usr/local/sbin/.tilegather-$f.new" && chmod 755 "/usr/local/sbin/.tilegather-$f.new" \
+    && mv -f "/usr/local/sbin/.tilegather-$f.new" "/usr/local/sbin/tilegather-$f" \
+    || { rm -f "/usr/local/sbin/.tilegather-$f.new"; echo "$f script NOT installed"; }
+done
 ssh-keygen -t ed25519 -N '' -C 'github-actions-tilegather-deploy' -f /root/.ssh/tilegather_deploy
 echo "restrict,command=\"/usr/local/sbin/tilegather-deploy\" $(cat /root/.ssh/tilegather_deploy.pub)" >> /root/.ssh/authorized_keys
 # DEPLOY_KNOWN_HOSTS, read from the server's own host key (not from a network scan):
@@ -90,25 +93,29 @@ are bind-mounted, so a pull is enough for PHP/CSS changes; opcache picks them up
 
 A failed deploy prints the commit it started from (the last successful deploy) and the database dump taken before
 the first attempt of the change (`.rollback-dump` keeps it out of rotation until a deploy succeeds; later retries
-dump a database that may already hold part of the change). Roll back with `scripts/rollback.sh`, as root:
+dump a database that may already hold part of the change). Roll back with the installed copy of
+`scripts/rollback.sh` (it lives outside the checkout, so it still works after the checkout is reset to a commit
+without it), as root:
 
-- `bash /opt/tilegather/scripts/rollback.sh code`: checkout and containers back to the last successful deploy.
-  The pending steps stay, so the next deploy re-imports the reverted content and puts back what the failed attempt
-  changed. It does not remove content: the importer only creates and updates, so a guide, product or category the
-  failed deploy imported stays published (unpublish it in WordPress admin). The one destructive step is variations:
-  a variation removed from `products.json` is deleted for good, and reverting recreates it with a new ID and
-  default stock settings.
-- `bash /opt/tilegather/scripts/rollback.sh full`: also restores the dump, so the previous state comes back
-  exactly. It undoes orders and edits made since the dump was taken, so check first. The site goes offline while the
-  database is restored (caddy and wordpress are stopped, so no visitor, admin or WP-Cron can write), the Redis object
-  cache is flushed, then the site is started and `/`, `/shop/`, `/guides/` must return 200. Only then are the failed
-  attempt's state files (`.deploy-pending`, `.rollback-dump`, `.deploy-attempt`) removed, and the next deploy starts
-  clean.
+- `tilegather-rollback code`: checkout and containers back to the last successful deploy. The pending steps stay,
+  so the next deploy re-imports the reverted content and puts back what the failed attempt changed. It does not
+  remove content: the importer only creates and updates, so a guide, product or category the failed deploy
+  imported stays published (unpublish it in WordPress admin). The one destructive step is variations: a variation
+  removed from `products.json` is deleted for good, and reverting recreates it with a new ID and default stock
+  settings.
+- `tilegather-rollback full`: also restores the dump, so the previous state comes back exactly. It undoes orders
+  and edits made since the dump was taken, so check first. The site goes offline (caddy and wordpress stopped, so
+  no visitor, admin or WP-Cron can write), the database is restored once MariaDB reports ready, the Redis object
+  cache is flushed, then the site is started and `/`, `/shop/`, `/guides/` must load completely with 200. Progress
+  is kept in `.restore-in-progress`: while it exists, automatic deploys refuse to run, and a retry after the
+  database was restored only restarts and checks the site (it never replays the dump over orders taken since). When
+  everything passed, the failed attempt's state files and `.restore-in-progress` are removed and the next deploy
+  starts clean.
 
 Both hold the deploy lock for the whole run (they refuse to start while a deploy runs, and no deploy can start until
-they finish), stop at the first failure and then print `ROLLBACK INCOMPLETE` with the state files kept (after a
-failed `full` the site may still be offline: fix the cause and run it again). They refuse when there is no failed
-attempt, including when the last deploy succeeded and only its clean-up was interrupted. Afterwards revert the
+they finish) and stop at the first failure with `ROLLBACK INCOMPLETE`, keeping their state: fix the cause and run
+the same command again. They refuse when there is no failed attempt, including when the last deploy succeeded and
+only its clean-up was interrupted, and `code` refuses while a `full` rollback is unfinished. Afterwards revert the
 failed commit on `main` so the next deploy does not bring it back.
 
 If the kept dump from before a failed change goes missing or is damaged (or `.rollback-dump` itself is emptied), the next deploy stops and says so rather

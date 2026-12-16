@@ -15,3 +15,5 @@ local/
 .compose-check.*
 .deploy-attempt
 .deploy-attempt.tmp
+.restore-in-progress
+.restore-in-progress.tmp
