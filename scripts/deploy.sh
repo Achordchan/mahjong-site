@@ -45,7 +45,9 @@ exec 9>"$APP_DIR/.deploy.lock"
 # rollback changes .rollback-generation before it changes anything; if that happened while this deploy waited, the
 # operator has just taken the site back from the commit this run would deploy, so it stops (a person decides).
 GEN_BEFORE=$(cat .rollback-generation 2>/dev/null || true)
-if ! flock -w 600 9; then echo "another deploy, rollback or backup still holds the lock after 10 min"; exit 75; fi
+# 45 min covers a long preceding deploy (a full sync) plus a nightly backup; runs are not queued anywhere else, so
+# this wait is what lets a push that lands during a slow deploy still deploy afterwards (or find itself superseded).
+if ! flock -w 2700 9; then echo "another deploy, rollback or backup still holds the lock after 45 min; nothing was changed"; exit 75; fi
 if [ "$(cat .rollback-generation 2>/dev/null || true)" != "$GEN_BEFORE" ]; then
   echo "ERROR: a rollback ran while this deploy was waiting; nothing was changed. Revert the failed commit on main"
   echo "(that push deploys), or re-run this workflow once the cause is fixed."

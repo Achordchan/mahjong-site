@@ -26,7 +26,7 @@ permissions:
   contents: read
 
 # No concurrency group: GitHub keeps only one pending run per group, so a re-run of an old run could cancel the
-# pending run of the newest commit. Runs are serialized on the server instead (deploy lock, waiting up to 10 min),
+# pending run of the newest commit. Runs are serialized on the server instead (deploy lock, waiting up to 45 min),
 # and a run for a commit that is no longer main's head exits 78 (superseded) without changing anything.
 
 jobs:
@@ -34,8 +34,8 @@ jobs:
     if: github.repository == 'Achordchan/mahjong-site' && github.ref == 'refs/heads/main'
     environment: production
     runs-on: ubuntu-latest
-    # Server side at most: 10 min lock wait + backup, Compose and imports + 5 min health checks.
-    timeout-minutes: 40
+    # Server side at most: 45 min lock wait + backup, Compose and imports + 5 min health checks.
+    timeout-minutes: 75
     steps:
       - name: Check secrets
         env:
@@ -71,6 +71,7 @@ jobs:
             -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes \
             -o ConnectTimeout=20 -o ServerAliveInterval=30 \
             "$USER@$HOST" "deploy ${GITHUB_SHA}${FULL}" || status=$?
+          if [ "$status" = 75 ]; then echo "::error::The server was busy (another deploy, rollback or backup) for 45 min; nothing was changed. Re-run this workflow."; fi
           if [ "$status" = 78 ]; then echo "::notice::Superseded by a newer commit on main; not deployed by this run"; echo "superseded=1" >> "$GITHUB_OUTPUT"; exit 0; fi
           exit "$status"
 
