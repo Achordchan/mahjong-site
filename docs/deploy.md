@@ -163,8 +163,11 @@ one, by resolved volume name and subpath; nothing new may be mounted beneath ano
 path the commit tracks, inside the checkout. Data therefore moves only between named volumes, which automatic deploys
 then guard by name. Rendered with `BIND_PORT` set to a private port and to the public one, the only published port
 must be Caddy's on `127.0.0.1:$BIND_PORT`, and nothing else may change with it (project name, volumes, mounts), so
-that the private trial below runs exactly what goes public. Neither the last deploy's nor the new Compose project may
-have containers of another directory on this shared server.
+that the private trial below runs exactly what goes public; rendered with `BIND_PORT` unset, as the public start runs,
+it must be the public rendering. Neither the last deploy's nor the new Compose project may have a container that is
+not this checkout's (one without a working-directory label counts as foreign) on this shared server, and every volume
+the new configuration names that already exists must belong to one of those two projects (an unlabeled one only on a
+retry, as the copy may have created it).
 
 Then, still under the lock, it backs up the database and uploads as `backups/premigrate-<commit>-<time>-<pid>.sql.gz`
 and `…-uploads.tgz`: names no other run can overwrite, both checked with `gzip -t` and the uploads archive with `tar

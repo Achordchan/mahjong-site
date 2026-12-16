@@ -134,10 +134,11 @@ stack_check() {
 
 # ports_ok <compose file> <private port> <public port>: rendered with BIND_PORT set to either port, the only published
 # port of the whole stack is caddy on 127.0.0.1:<that port>, and nothing else in the configuration changes with it
-# (project name, volumes, mounts…): the private trial runs on exactly the storage and containers that go public.
+# (project name, volumes, mounts…): the private trial runs on exactly the storage and containers that go public. The
+# public start runs with BIND_PORT unset, so that rendering must be the one checked with <public port>.
 PORTS_CHECK='
 import json, sys
-a, b = (json.load(open(p)) for p in sys.argv[1:3]); pa, pb = sys.argv[3], sys.argv[4]
+a, b, c = (json.load(open(p)) for p in sys.argv[1:4]); pa, pb = sys.argv[4], sys.argv[5]
 bad = []
 def published(cfg):
     return [(name, p.get("host_ip") or "0.0.0.0", str(p.get("published") or ""))
@@ -153,19 +154,22 @@ def without_port(cfg):
     return cfg
 if without_port(a) != without_port(b):
     bad.append("BIND_PORT changes more than the published port of caddy")
+if c != b:
+    bad.append("the configuration as .env alone renders it is not the one with BIND_PORT=%s" % pb)
 if bad:
     print("; ".join(bad)); sys.exit(1)
 '
 ports_ok() {
-  local a b rc=0
-  a=$(mktemp); b=$(mktemp)
+  local a b c rc=0
+  a=$(mktemp); b=$(mktemp); c=$(mktemp)
   if BIND_PORT=$2 docker compose --project-directory "$APP_DIR" -f "$1" --profile '*' config --format json > "$a" \
-    && BIND_PORT=$3 docker compose --project-directory "$APP_DIR" -f "$1" --profile '*' config --format json > "$b"; then
-    python3 -I -c "$PORTS_CHECK" "$a" "$b" "$2" "$3" || rc=1
+    && BIND_PORT=$3 docker compose --project-directory "$APP_DIR" -f "$1" --profile '*' config --format json > "$b" \
+    && env -u BIND_PORT docker compose --project-directory "$APP_DIR" -f "$1" --profile '*' config --format json > "$c"; then
+    python3 -I -c "$PORTS_CHECK" "$a" "$b" "$c" "$2" "$3" || rc=1
   else
     echo "docker compose config failed"; rc=1
   fi
-  rm -f "$a" "$b"
+  rm -f "$a" "$b" "$c"
   return $rc
 }
 # public_port: BIND_PORT as .env sets it (the port the host nginx proxies to).
@@ -247,14 +251,37 @@ git show "$BASE:docker-compose.yml" > "$OLD_YML" || stop "cannot read docker-com
 OLD_PROJECT=$(project_of "$OLD_YML") && NEW_PROJECT=$(project_of "$CHECK") \
   || stop "cannot resolve the Compose project names; this run changed nothing"
 for project in "$OLD_PROJECT" "$NEW_PROJECT"; do
-  dirs=$(docker ps -a --filter "label=com.docker.compose.project=$project" \
-    --format '{{.Label "com.docker.compose.project.working_dir"}}') \
+  rows=$(docker ps -a --filter "label=com.docker.compose.project=$project" \
+    --format '{{.ID}} {{.Label "com.docker.compose.project.working_dir"}}') \
     || stop "cannot list the containers of project $project; this run changed nothing"
-  while read -r dir; do
-    [ -z "$dir" ] || [ "$(realpath -m "$dir")" = "$(realpath "$APP_DIR")" ] \
-      || stop "Compose project $project has containers of $dir, another application: this run changed nothing"
-  done <<< "$dirs"
+  while read -r cid dir; do
+    [ -n "$cid" ] || continue
+    [ -n "$dir" ] && [ "$(realpath -m "$dir")" = "$(realpath "$APP_DIR")" ] \
+      || stop "Compose project $project has container $cid of ${dir:-an unknown directory}, not this site: this run changed nothing"
+  done <<< "$rows"
 done
+# Nor may the new configuration take over a volume that already exists for something else: an existing volume it
+# names (external ones included) must belong to this site's old or new project. A volume without Compose labels is accepted only on a retry,
+# where it is the one the operator created for the copy.
+VOLUMES_OF='
+import json, sys
+for key, v in (json.load(sys.stdin).get("volumes") or {}).items():
+    print(v.get("name") or key)
+'
+NEW_VOLUMES=$(docker compose --project-directory "$APP_DIR" -f "$CHECK" --profile '*' config --format json | python3 -I -c "$VOLUMES_OF") \
+  || stop "cannot list the volumes of the new configuration; this run changed nothing"
+while read -r vol; do
+  [ -n "$vol" ] || continue
+  found=$(docker volume ls -q --filter "name=^${vol}\$") || stop "cannot list Docker volumes; this run changed nothing"
+  [ "$found" = "$vol" ] || continue
+  owner=$(docker volume inspect -f '{{index .Labels "com.docker.compose.project"}}' "$vol") \
+    || stop "cannot inspect volume $vol; this run changed nothing"
+  case "$owner" in
+    "$OLD_PROJECT"|"$NEW_PROJECT") ;;
+    "") [ -n "$RESUME" ] || stop "volume $vol already exists and was not created by this site's Compose project: this run changed nothing" ;;
+    *) stop "volume $vol belongs to Compose project $owner, not this site: this run changed nothing" ;;
+  esac
+done <<< "$NEW_VOLUMES"
 
 if [ -z "$RESUME" ]; then
   # Backup under the lock, with names of its own (commit, second and process id), published with ln, which never
