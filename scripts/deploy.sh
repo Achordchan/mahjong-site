@@ -109,13 +109,23 @@ take_dump() (
 )
 dump_ok() { [ -f "$1" ] && [ -s "$1" ] && gzip -t "$1" 2>/dev/null; }
 db_up() { docker compose exec -T db healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1; }
+# Checked before taking a new dump, so repeated pushes cannot pile up dumps while the recovery point is broken.
+# An existing marker that is empty or names a missing or damaged file means the only recovery point from before the
+# failed change is lost; a fresh dump would already hold part of that change, so it must not silently take its
+# place. A person decides.
+if [ -e .rollback-dump ] && ! dump_ok "$(cat .rollback-dump)"; then
+  REC=$(cat .rollback-dump)
+  log "ERROR: the backup from before the failed change (${REC:-none recorded: .rollback-dump is empty}) is missing or damaged; nothing was changed."
+  log "Check it on the server. To use a fresh backup (taken after part of the change) as the recovery point instead: rm $APP_DIR/.rollback-dump, then deploy again."
+  exit 1
+fi
 DB_RECOVERY=no
 if ! take_dump "$TS"; then
   # A deploy never changes anything without a fresh backup, with one exception: the database is down, this retries
   # a failed deploy, and the dump from before that change is kept and intact. The database may be down because of
   # the very change this run fixes (say a bad database setting in docker-compose.yml), so the checkout and the
   # containers are updated first; a fresh backup is then required before setup or imports touch the database.
-  if ! db_up && [ -e .rollback-dump ] && dump_ok "$(cat .rollback-dump)"; then
+  if ! db_up && [ -e .rollback-dump ]; then   # its dump was validated above
     log "WARNING: database is down; updating containers first. $(cat .rollback-dump) holds the database from before the failed change."
     DB_RECOVERY=yes
   else
@@ -126,17 +136,10 @@ fi
 # dump a database that already holds part of the change, so they must not replace it. It is kept out of rotation
 # until a deploy succeeds. .rollback-dump is removed only by a successful deploy, so its presence alone means an
 # earlier attempt failed (even one whose plan had no steps, such as a docker-compose.yml-only change).
-# Created only when absent: an existing marker that is empty or names a bad file means the recovery point is lost.
+# Created only when absent (an existing one was validated above).
 if [ ! -e .rollback-dump ]; then
   echo "backups/db-predeploy-$TS.sql.gz" > .rollback-dump.tmp
   mv .rollback-dump.tmp .rollback-dump
-elif ! dump_ok "$(cat .rollback-dump)"; then
-  # The only recovery point from before the failed change is gone or damaged; a fresh dump would already hold part
-  # of that change, so it must not silently take its place. A person decides.
-  REC=$(cat .rollback-dump)
-  log "ERROR: the backup from before the failed change (${REC:-none recorded: .rollback-dump is empty}) is missing or damaged; nothing was changed."
-  log "Check it on the server. To accept the newest backups/db-predeploy-*.sql.gz (taken after part of the change) as the recovery point instead: rm $APP_DIR/.rollback-dump"
-  exit 1
 fi
 ROLLBACK_DUMP=$(cat .rollback-dump)
 # Keep only the newest KEEP_BACKUPS pre-deploy dumps (plus the rollback dump) so frequent deploys cannot fill the

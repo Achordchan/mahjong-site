@@ -114,7 +114,8 @@ the cache only after the whole restore succeeded. The rollback is done only when
 
 If the kept dump from before a failed change goes missing or is damaged (or `.rollback-dump` itself is emptied), the next deploy stops and says so rather
 than treating a newer dump (which already holds part of the change) as the recovery point. Check the file; to
-accept the newest `backups/db-predeploy-*.sql.gz` instead, remove `/opt/tilegather/.rollback-dump` and deploy again.
+use a fresh backup instead (it will already hold part of the failed change), remove `/opt/tilegather/.rollback-dump`
+and deploy again. The check runs before any new dump, so repeated pushes do not pile up backups meanwhile.
 
 If a failed deploy left the database container down (for example a bad database setting in `docker-compose.yml`),
 push the fix as usual. When the database is down, the kept dump from before the failed change is intact and this
