@@ -276,6 +276,13 @@ while read -r vol; do
   [ "$found" = "$vol" ] || continue
   owner=$(docker volume inspect -f '{{index .Labels "com.docker.compose.project"}}' "$vol") \
     || stop "cannot inspect volume $vol; this run changed nothing"
+  users=$(docker ps -a --filter "volume=$vol" --format '{{.ID}} {{.Label "com.docker.compose.project.working_dir"}}') \
+    || stop "cannot list the containers using volume $vol; this run changed nothing"
+  while read -r cid dir; do
+    [ -n "$cid" ] || continue
+    [ -n "$dir" ] && [ "$(realpath -m "$dir")" = "$(realpath "$APP_DIR")" ] \
+      || stop "volume $vol is used by container $cid of ${dir:-an unknown directory}, not this site: this run changed nothing"
+  done <<< "$users"
   case "$owner" in
     "$OLD_PROJECT"|"$NEW_PROJECT") ;;
     "") [ -n "$RESUME" ] || stop "volume $vol already exists and was not created by this site's Compose project: this run changed nothing" ;;
