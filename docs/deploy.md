@@ -215,9 +215,12 @@ match that digest. Before the cutover a retry resumes with the first run's backu
 the half-migrated stack; after it, a retry warns that the new database is live and only repeats the checks and the
 record, without stopping the stack or opening the copy shell again.
 
-Up to the `yes`, no customer can have written to the new database, so falling back is simple. With the checkout still
-at the new commit, remove the new containers and keep every volume, then start the last deploy on the old storage,
-which nothing has written to since the stop:
+Up to the `yes`, no customer can have written to any of the stack's storage (the host nginx gets no answer from the
+private trial), so falling back is simple. The old volumes of the renamed ones have not been written to since the
+stop: the copy only reads them. The volumes the migration kept are the same in both configurations, so the private
+trial ran on them: what it wrote (your own test requests, WP-Cron, caches) stays there after a fallback, but no order
+or customer change does. With the checkout still at the new commit, remove the new containers and keep every volume,
+then start the last deploy on its volumes:
 
 ```
 cd /opt/tilegather

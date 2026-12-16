@@ -46,14 +46,20 @@ main() {
   # A finished or never-started one (exited, dead, created) is removed under the lock; docker rm refuses a container
   # that is running by then. Anything else, including a Docker query that fails, refuses.
   wpcli_clear() {
-    local st
-    if ! st=$(docker container ls -a --filter 'name=^tilegather-deploy-wpcli$' --format '{{.State}}'); then
+    local row id st svc dir
+    if ! row=$(docker container ls -a --filter 'name=^tilegather-deploy-wpcli$' \
+        --format '{{.ID}} {{.State}} {{.Label "com.docker.compose.service"}} {{.Label "com.docker.compose.project.working_dir"}}'); then
       echo "cannot ask Docker whether tilegather-deploy-wpcli exists" >&2; return 1
     fi
+    [ -n "$row" ] || return 0
+    read -r id st svc dir <<< "$row"
+    # Only this checkout's wpcli run is ever removed: another application's container of that name is left alone.
+    if [ "$svc" != wpcli ] || [ -z "$dir" ] || [ "$(realpath -m "$dir")" != "$(realpath "$APP_DIR")" ]; then
+      echo "a container named tilegather-deploy-wpcli ($id) is not this site's wpcli run; check it by hand" >&2; return 1
+    fi
     case "$st" in
-      "") return 0 ;;
       exited|dead|created)
-        if docker rm tilegather-deploy-wpcli >/dev/null; then return 0; fi
+        if docker rm "$id" >/dev/null; then return 0; fi
         echo "could not remove the finished WP-CLI container tilegather-deploy-wpcli" >&2; return 1 ;;
       *) echo "WP-CLI container tilegather-deploy-wpcli from an interrupted deploy is still $st." >&2
          echo "Let it finish (docker logs -f tilegather-deploy-wpcli) or stop it (docker stop tilegather-deploy-wpcli)." >&2
@@ -128,22 +134,34 @@ main() {
   fi
   git cat-file -e "$base^{commit}"
   # This server runs other applications: the rollback's up --remove-orphans and down act on every container of the
-  # project (as the failed commit's file and the last deploy's name it), so each must be this checkout's.
-  local project projects rows cid dir
-  projects=$(docker compose config 2>/dev/null | sed -n 's/^name: //p' | head -n 1) || projects=""
-  projects+=" $(git show "$base:docker-compose.yml" | docker compose --project-directory "$APP_DIR" -f - config 2>/dev/null | sed -n 's/^name: //p' | head -n 1)"
-  for project in $projects; do
-    if ! rows=$(docker ps -a --filter "label=com.docker.compose.project=$project" \
-        --format '{{.ID}} {{.Label "com.docker.compose.project.working_dir"}}'); then
-      echo "cannot list containers; nothing was changed" >&2; exit 1
+  # project, so each must be this checkout's. Deploys never change the project name, so it is the last deploy's,
+  # rendered from a full copy of that commit (with the server's .env, under this directory's name) since the failed
+  # checkout may lack files the old docker-compose.yml needs.
+  local project rows cid dir tmp ref
+  tmp=$(mktemp -d "$APP_DIR/.compose-check.XXXXXX"); ref=$tmp/$(basename "$APP_DIR")
+  # Checked out as deploy.sh does (read-tree + checkout-index: every tracked file, whatever .gitattributes says).
+  if mkdir "$ref" && GIT_INDEX_FILE="$tmp/index" git read-tree "$base" \
+      && GIT_INDEX_FILE="$tmp/index" git checkout-index -a --prefix="$ref/" \
+      && [ ! -e "$ref/.env" ] && [ ! -L "$ref/.env" ] && cp -p .env "$ref/.env"; then
+    project=$(docker compose --project-directory "$ref" -f "$ref/docker-compose.yml" config --format json 2>/dev/null \
+      | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["name"])') || project=""
+  else
+    project=""
+  fi
+  rm -rf "$tmp"
+  if [ -z "$project" ]; then
+    echo "cannot resolve the Compose project of ${base:0:7}; nothing was changed" >&2; exit 1
+  fi
+  if ! rows=$(docker ps -a --filter "label=com.docker.compose.project=$project" \
+      --format '{{.ID}} {{.Label "com.docker.compose.project.working_dir"}}'); then
+    echo "cannot list containers; nothing was changed" >&2; exit 1
+  fi
+  while read -r cid dir; do
+    [ -n "$cid" ] || continue
+    if [ -z "$dir" ] || [ "$(realpath -m "$dir")" != "$(realpath "$APP_DIR")" ]; then
+      echo "Compose project $project has container $cid of ${dir:-an unknown directory}, not this site; nothing was changed" >&2; exit 3
     fi
-    while read -r cid dir; do
-      [ -n "$cid" ] || continue
-      if [ -z "$dir" ] || [ "$(realpath -m "$dir")" != "$(realpath "$APP_DIR")" ]; then
-        echo "Compose project $project has container $cid of ${dir:-an unknown directory}, not this site; nothing was changed" >&2; exit 3
-      fi
-    done <<< "$rows"
-  done
+  done <<< "$rows"
   # From here on this rollback counts: new generation now, and again on exit (see bump_generation).
   GEN_PATH="$APP_DIR/.rollback-generation"
   bump_generation

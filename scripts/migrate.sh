@@ -503,7 +503,9 @@ pages_ok() {
 # The public reaches the site only through the host nginx, which proxies to BIND_PORT. The new configuration is
 # first started with Caddy on a free private port instead (Compose takes BIND_PORT from the environment before .env),
 # so the checks and the operator can try it while no customer can write to the new database; a failure up to here
-# leaves the old storage the only one that has taken orders, and falling back stays simple.
+# leaves the old storage the only one that has taken orders, and falling back stays simple. The trial does run on the
+# volumes the migration keeps (they are the same in both configurations): what it writes there (test requests,
+# WP-Cron) stays after a fallback, but no customer write does; the renamed volumes' old copies are only read.
 unset BIND_PORT
 PORT=$(public_port) || stop "docker compose config failed after the migration: not recorded. Fix it and run $0 $M again"
 if [ "$PHASE" != public ]; then

@@ -74,14 +74,20 @@ fi
 # A finished or never-started one (exited, dead, created) is removed under the lock; docker rm refuses a container
 # that is running by then. Anything else, including a Docker query that fails, refuses.
 wpcli_clear() {
-  local st
-  if ! st=$(docker container ls -a --filter 'name=^tilegather-deploy-wpcli$' --format '{{.State}}'); then
+  local row id st svc dir
+  if ! row=$(docker container ls -a --filter 'name=^tilegather-deploy-wpcli$' \
+      --format '{{.ID}} {{.State}} {{.Label "com.docker.compose.service"}} {{.Label "com.docker.compose.project.working_dir"}}'); then
     echo "cannot ask Docker whether tilegather-deploy-wpcli exists" >&2; return 1
   fi
+  [ -n "$row" ] || return 0
+  read -r id st svc dir <<< "$row"
+  # Only this checkout's wpcli run is ever removed: another application's container of that name is left alone.
+  if [ "$svc" != wpcli ] || [ -z "$dir" ] || [ "$(realpath -m "$dir")" != "$(realpath "$APP_DIR")" ]; then
+    echo "a container named tilegather-deploy-wpcli ($id) is not this site's wpcli run; check it by hand" >&2; return 1
+  fi
   case "$st" in
-    "") return 0 ;;
     exited|dead|created)
-      if docker rm tilegather-deploy-wpcli >/dev/null; then return 0; fi
+      if docker rm "$id" >/dev/null; then return 0; fi
       echo "could not remove the finished WP-CLI container tilegather-deploy-wpcli" >&2; return 1 ;;
     *) echo "WP-CLI container tilegather-deploy-wpcli from an interrupted deploy is still $st." >&2
        echo "Let it finish (docker logs -f tilegather-deploy-wpcli) or stop it (docker stop tilegather-deploy-wpcli)." >&2
@@ -311,15 +317,12 @@ fi
 project_name() { docker compose --project-directory "$1" -f "$1/docker-compose.yml" config 2>/dev/null | sed -n 's/^name: //p' | head -n 1; }
 CUR_PROJECT=$(project_name "$REF_DIR") || CUR_PROJECT=""
 NEW_PROJECT=$(project_name "$CHECK_DIR") || NEW_PROJECT=""
-# Named volumes the new commit adds (resolved names the live configuration does not use), checked below.
-if ! ADDED_VOLUMES=$(python3 -I -c '
-import json, subprocess, sys
-def names(d):
-    out = subprocess.run(["docker", "compose", "--project-directory", d, "-f", d + "/docker-compose.yml",
-                          "--profile", "*", "config", "--format", "json"], stdout=subprocess.PIPE, check=True).stdout
-    return {v.get("name") or k for k, v in (json.loads(out).get("volumes") or {}).items()}
-print("\n".join(sorted(names(sys.argv[2]) - names(sys.argv[1]))))
-' "$REF_DIR" "$CHECK_DIR"); then
+# Every named volume the new commit uses (resolved names, all profiles), checked below.
+if ! STACK_VOLUMES=$(docker compose --project-directory "$CHECK_DIR" -f "$CHECK_DIR/docker-compose.yml" --profile '*' \
+    config --format json | python3 -I -c '
+import json, sys
+print("\n".join(sorted({v.get("name") or k for k, v in (json.load(sys.stdin).get("volumes") or {}).items()})))
+'); then
   rm -rf "$CHECK_PARENT"; log "ERROR: could not list the volumes of ${NEW:0:7}; nothing was changed."; exit 1
 fi
 rm -rf "$CHECK_PARENT"
@@ -329,8 +332,9 @@ if [ -z "$CUR_PROJECT" ] || [ "$CUR_PROJECT" != "$NEW_PROJECT" ]; then
   exit 1
 fi
 # This server runs other applications: up --remove-orphans and recreates act on every container of the project, so
-# each must be this checkout's (Compose's working-directory label; a container without one counts as foreign). And a
-# volume the commit adds may not already exist for something else: Compose would mount another application's data.
+# each must be this checkout's (Compose's working-directory label; a container without one counts as foreign). And
+# every volume the commit uses that exists must be this project's and used by no other application's container,
+# kept or added alike: Compose mounts whatever volume carries the name, another application's data included.
 this_site() { [ -n "$1" ] && [ "$(realpath -m "$1")" = "$(realpath "$APP_DIR")" ]; }
 if ! ROWS=$(docker ps -a --filter "label=com.docker.compose.project=$CUR_PROJECT" \
     --format '{{.ID}} {{.Label "com.docker.compose.project.working_dir"}}'); then
@@ -342,7 +346,7 @@ while read -r cid dir; do
     log "ERROR: Compose project $CUR_PROJECT has container $cid of ${dir:-an unknown directory}, not this site; nothing was changed."; exit 1
   fi
 done <<< "$ROWS"
-if [ -n "$ADDED_VOLUMES" ]; then
+if [ -n "$STACK_VOLUMES" ]; then
   if ! VOLUME_NAMES=$(docker volume ls -q); then log "ERROR: cannot list Docker volumes; nothing was changed."; exit 1; fi
   while read -r vol; do
     [ -n "$vol" ] && grep -Fxq -- "$vol" <<< "$VOLUME_NAMES" || continue
@@ -354,10 +358,10 @@ if [ -n "$ADDED_VOLUMES" ]; then
       this_site "$dir" || { log "ERROR: volume $vol is used by container $cid of ${dir:-an unknown directory}; nothing was changed."; exit 1; }
     done <<< "$users"
     if [ "$owner" != "$CUR_PROJECT" ]; then
-      log "ERROR: ${NEW:0:7} adds volume $vol, which already exists for ${owner:-something other than this site}; nothing was changed."
+      log "ERROR: volume $vol of ${NEW:0:7} exists for ${owner:-something other than this site}, not project $CUR_PROJECT; nothing was changed."
       exit 1
     fi
-  done <<< "$ADDED_VOLUMES"
+  done <<< "$STACK_VOLUMES"
 fi
 
 # Recorded before any other attempt state, so the leftovers check above can always tell whose state it is.
