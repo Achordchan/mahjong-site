@@ -88,7 +88,13 @@ ls -1t backups/db-predeploy-*.sql.gz 2>/dev/null | tail -n +$((KEEP_BACKUPS + 1)
 # (.deploy-pending). Keeping the pending list matters when a later commit reverts a partly applied one: the diff
 # from the last good commit is then empty, but the half-applied import or config still has to be redone.
 # Paths are compared with pathspecs, so Git's quoting of unusual file names cannot hide a change.
-changed() { ! git diff --quiet "$BASE" "$NEW" -- "$@"; }
+# git diff --quiet: 0 = no change, 1 = changed, anything else = Git error, which stops the deploy (inside the
+# planning below a failed comparison must not be read as "changed" and trigger setup or a full import).
+changed() {
+  local rc=0
+  git diff --quiet "$BASE" "$NEW" -- "$@" || rc=$?
+  case $rc in 0) return 1 ;; 1) return 0 ;; *) log "ERROR: git diff failed ($rc) for $*"; exit 1 ;; esac
+}
 OPS=()
 [ -s .deploy-pending ] && mapfile -t OPS < .deploy-pending
 if changed caddy/; then OPS+=(recreate:caddy); fi

@@ -21,15 +21,19 @@ function tg_warn($msg) { $GLOBALS['tg_failures']++; WP_CLI::warning($msg); }
 // Returns '' when a products.json record has everything the import below reads, else what is wrong.
 function tg_product_problem($d, $dir) {
     $is_str = function ($v) { return is_string($v) && trim($v) !== ''; };
-    $is_price = function ($v) { return (is_int($v) || is_float($v) || (is_string($v) && is_numeric($v))) && (float) $v > 0; };
+    $is_num = function ($v) { return (is_int($v) || is_float($v) || (is_string($v) && is_numeric($v))) && (float) $v >= 0; };
+    $is_price = function ($v) use ($is_num) { return $is_num($v) && (float) $v > 0; };
     if (!is_array($d)) return 'not an object';
     foreach (['sku', 'name', 'slug', 'short_description', 'description_file', 'category', 'image', 'seo_title', 'meta_description'] as $k) {
         if (!$is_str($d[$k] ?? null)) return "missing $k";
     }
     if (!is_file("$dir/{$d['description_file']}")) return "description file {$d['description_file']} not found";
-    if (!isset($d['weight'])) return 'missing weight';
-    if (!is_array($d['dimensions'] ?? null) || count($d['dimensions']) !== 3) return 'dimensions must be [length, width, height]';
-    if (!is_array($d['gallery'] ?? null)) return 'gallery must be a list';
+    if (!$is_num($d['weight'] ?? null)) return 'missing or invalid weight';
+    $dims = $d['dimensions'] ?? null;
+    if (!is_array($dims) || !array_is_list($dims) || count($dims) !== 3 || count(array_filter($dims, $is_num)) !== 3) {
+        return 'dimensions must be a list of three numbers [length, width, height]';
+    }
+    if (!is_array($d['gallery'] ?? null) || !array_is_list($d['gallery']) || count(array_filter($d['gallery'], $is_str)) !== count($d['gallery'])) return 'gallery must be a list of file names';
     if (isset($d['upsells']) && !is_array($d['upsells'])) return 'upsells must be a list';
     if (empty($d['variations'])) return $is_price($d['price'] ?? null) ? '' : 'missing or invalid price';
     if (!is_array($d['variations'])) return 'variations must be a list';
@@ -37,6 +41,8 @@ function tg_product_problem($d, $dir) {
     if (!is_array($names) || !$names) return 'missing attribute(s)';
     foreach ($d['variations'] as $j => $v) {
         if (!is_array($v) || !$is_str($v['sku'] ?? null)) return "variation $j: missing sku";
+        if (isset($v['weight']) && !$is_num($v['weight'])) return "variation {$v['sku']}: invalid weight";
+        if (isset($v['image']) && !$is_str($v['image'])) return "variation {$v['sku']}: invalid image";
         if (!$is_price($v['price'] ?? ($d['price'] ?? null))) return "variation {$v['sku']}: missing or invalid price";
         foreach ($names as $n) {
             $val = isset($d['attributes']) ? ($v['attrs'][$n] ?? null) : ($v['option'] ?? null);
@@ -210,9 +216,18 @@ if ($tg_do('products')) {
     $products = tg_json($pfile);
     if (!array_is_list($products)) { tg_warn("$pfile must be a JSON list of products"); $products = []; }
     // Validate the whole catalog first; one bad record stops the products section before anything is saved.
-    $bad = 0;
+    $bad = 0; $seen = [];
     foreach ($products as $i => $d) {
         $problem = tg_product_problem($d, '/content/products');
+        // SKUs are how records find their WooCommerce products, so each must be unique across products and
+        // variations; the category must already exist (the categories section runs before this one).
+        if ($problem === '') {
+            foreach (array_merge([$d['sku']], array_column($d['variations'] ?? [], 'sku')) as $sku) {
+                if (isset($seen[$sku])) { $problem = "duplicate SKU $sku (also in {$seen[$sku]})"; break; }
+                $seen[$sku] = $d['sku'];
+            }
+        }
+        if ($problem === '' && !get_term_by('slug', $d['category'], 'product_cat')) $problem = "category {$d['category']} does not exist";
         if ($problem !== '') { tg_warn("$pfile item $i" . (is_array($d) && isset($d['sku']) ? " ({$d['sku']})" : '') . ": $problem"); $bad++; }
     }
     if ($bad) $products = [];
