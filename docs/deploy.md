@@ -93,9 +93,10 @@ install -d -m 700 -o root -g root /opt/tilegather/backups
 # printed diff: only those lines may differ.
 # The new crontab is built in a file and installed only if saving, filtering (grep exit 0 or 1, never 2 = error)
 # and appending all worked; any failure leaves the current crontab untouched.
-# P matches a job's schedule (five fields or @daily and the like, never a comment), so both commands only match in
-# the command position, not as an argument of some other job.
-P='^[[:space:]]*(@[[:alpha:]]+|[^[:space:]#][^[:space:]]*([[:space:]]+[^[:space:]]+){4})[[:space:]]+'
+# P matches a job's schedule: five fields made only of cron characters (the first starting with a digit or *, so
+# never a comment, a variable line or an @macro) or one @macro such as @daily. Both commands therefore only match
+# in the command position, not as an argument of some other job.
+P='^[[:space:]]*(@[[:alpha:]]+|[0-9*][0-9A-Za-z*/,-]*([[:space:]]+[0-9A-Za-z*/,-]+){4})[[:space:]]+'
 B=/root/crontab.bak-$(date +%Y%m%d-%H%M%S); N="$B.new"
 crontab -l > "$B" \
   && { grep -Ev -e "${P}cd /opt/tilegather[[:space:]]*&&[[:space:]]*((sh|bash)[[:space:]]+)?(\./)?scripts/backup\.sh([[:space:]]|$)" \
