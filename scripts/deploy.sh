@@ -130,7 +130,18 @@ TMPC=$(mktemp "$APP_DIR/.compose-check.XXXXXX.yml")
 if ! git show "$NEW:docker-compose.yml" > "$TMPC" || ! docker compose --project-directory "$APP_DIR" -f "$TMPC" config -q; then
   rm -f "$TMPC"; log "ERROR: docker-compose.yml at ${NEW:0:7} is invalid; nothing was changed."; exit 1
 fi
+# The Compose project name decides which containers and named volumes (the database!) the stack uses. A commit that
+# changed it would start a second, empty stack beside the live one (which could keep answering the health checks),
+# and backups would then dump the wrong database. That is a manual migration, never an automatic deploy.
+project_name() { docker compose --project-directory "$APP_DIR" -f "$1" config 2>/dev/null | sed -n 's/^name: //p' | head -n 1; }
+CUR_PROJECT=$(project_name "$APP_DIR/docker-compose.yml") || CUR_PROJECT=""
+NEW_PROJECT=$(project_name "$TMPC") || NEW_PROJECT=""
 rm -f "$TMPC"
+if [ -z "$CUR_PROJECT" ] || [ "$CUR_PROJECT" != "$NEW_PROJECT" ]; then
+  log "ERROR: the Compose project name would change from '${CUR_PROJECT:-?}' to '${NEW_PROJECT:-?}'; nothing was changed."
+  log "That moves the site to new containers and volumes: migrate by hand on the server, or keep the name."
+  exit 1
+fi
 for c in "$OLD" "$BASE"; do
   if ! git merge-base --is-ancestor "$c" "$NEW"; then
     log "ERROR: commit ${c:0:7} on the server is not in origin/$BRANCH (history was rewritten or main was reset)."
