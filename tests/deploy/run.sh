@@ -4,16 +4,24 @@
 # scripts against them with docker and curl replaced by tests/deploy/bin (Compose still renders the configuration for
 # real, so the docker CLI with the compose plugin is needed), and checks the state files and the commands they ran.
 # Nothing outside the temporary directory is touched. Exit status: 0 when every check passed.
-set -uo pipefail
+set -euo pipefail   # setup stops at the first failure; the scenarios below run with set +e
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 REAL_DOCKER=$(command -v docker) || { echo "needs the docker CLI (with the compose plugin)"; exit 2; }
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
+[ -d "$T" ]
 export REAL_DOCKER DLOG=$T/dlog VOLDIR=$T/vol APP=$T/app
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
 export DUMPFAIL=$T/sw.dump REDISFAIL=$T/sw.redis IMPFAIL=$T/sw.import DOWNFAIL=$T/sw.down MARIAFAIL=$T/sw.maria
+export UPFAIL=$T/sw.up OTHERUP=$T/sw.other
 mkdir -p "$T/vol" "$T/bin"
-cp "$REPO/tests/deploy/bin/"* "$T/bin/"
+cp "$REPO/tests/deploy/bin/docker" "$REPO/tests/deploy/bin/curl" "$T/bin/"
+chmod 755 "$T/bin/docker" "$T/bin/curl"
+# Never the real tools: with the PATH the scripts get, docker and curl must be these stubs.
+for tool in docker curl; do
+  found=$(PATH="$T/bin:$PATH" command -v "$tool")
+  if [ "$found" != "$T/bin/$tool" ] || [ ! -x "$found" ]; then echo "stub $tool not in use ($found); not running"; exit 2; fi
+done
 for v in mahjong_db mahjong_wp mahjong_caddy_data mahjong_caddy_config; do
   echo com.docker.compose.project=mahjong > "$T/vol/$v"
 done
@@ -27,6 +35,8 @@ git clone -q --branch main "$T/origin.git" "$T/app"
 sed -e 's#^SITE_URL=.*#SITE_URL=https://tilegather.com/#' "$REPO/.env.example" > "$T/app/.env"
 sed -e "s#/opt/tilegather#$T/app#g" -e 's/flock -w 2700 9/flock -w 1 9/' "$REPO/scripts/deploy.sh" > "$T/deploy.sh"
 sed -e "s#/opt/tilegather#$T/app#g" "$REPO/scripts/rollback.sh" > "$T/rollback.sh"
+grep -q "$T/app" "$T/deploy.sh" && grep -q "$T/app" "$T/rollback.sh" && ! grep -q /opt/tilegather "$T/deploy.sh" "$T/rollback.sh"
+set +e
 
 PASS=0 FAIL=0
 RC=0
@@ -146,7 +156,7 @@ check "marker says stopping" phase_is stopping
 rollback full < /dev/null
 check "without a typed restore it stops (exit 3)" rc_is 3
 check "marker still says stopping" phase_is stopping
-check "the database was started for checking" logged "compose up -d db redis"
+check "the database was started for checking" logged "compose up -d --no-deps db redis"
 check "nothing was restored" not_logged 'exec mariadb -u'
 rollback full <<< yes
 check "any answer but restore stops" rc_is 3
@@ -160,6 +170,32 @@ check "code is refused once the restore started" rc_is 3
 rollback full < /dev/null
 check "a retry from started needs no answer and finishes" rc_is 0
 check "the dump was loaded" logged 'exec mariadb -u'
+check "restore marker removed" absent .restore-in-progress
+revert_last
+deploy
+check "the revert deploys" rc_is 0
+
+echo "== full restore: a retry after restored never replays the dump; other running services stop it"
+commit "bad content 3b" touch_page
+on "$IMPFAIL"
+deploy
+off "$IMPFAIL"
+check "deploy fails" failed
+on "$OTHERUP"
+rollback full <<< restore
+off "$OTHERUP"
+check "another running service stops the restore" rc_is 1
+check "before anything was restored" not_logged 'exec mariadb -u'
+check "db and redis were started without dependencies" logged "compose up -d --no-deps db redis"
+on "$UPFAIL"
+rollback full <<< restore
+off "$UPFAIL"
+check "bringing the site back fails" rc_is 1
+check "marker says restored" phase_is restored
+rollback full < /dev/null
+check "the retry finishes" rc_is 0
+check "without emptying the database again" not_logged 'mariadb -N -u"$MARIADB_USER" "$MARIADB_DATABASE"'
+check "without loading the dump again" not_logged 'exec mariadb -u'
 check "restore marker removed" absent .restore-in-progress
 revert_last
 deploy

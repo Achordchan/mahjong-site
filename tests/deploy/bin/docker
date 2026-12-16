@@ -3,7 +3,7 @@
 # everything that would touch containers, volumes or the database is simulated. Every call is logged to $DLOG.
 # Failure switches (a file path in the variable; the switch is on while the file exists):
 #   DUMPFAIL mariadb-dump fails   REDISFAIL FLUSHALL fails   IMPFAIL import fails   DOWNFAIL compose down fails
-#   MARIAFAIL a mariadb client run fails
+#   MARIAFAIL a mariadb client run fails   UPFAIL compose up -d --remove-orphans fails   OTHERUP another service runs
 echo "DOCKER [$*]" >> "$DLOG"
 on() { [ -n "${!1:-}" ] && [ -f "${!1}" ]; }
 case "$*" in
@@ -36,5 +36,7 @@ case "$*" in
   *"redis-cli FLUSHALL"*) echo OK; on REDISFAIL && exit 1; exit 0 ;;
   *import-content.php*) on IMPFAIL && exit 4; exit 0 ;;
   "compose down --remove-orphans") on DOWNFAIL && exit 1; exit 0 ;;
+  "compose up -d --remove-orphans") on UPFAIL && exit 1; exit 0 ;;
+  "compose ps --status running --services") echo db; echo redis; on OTHERUP && echo worker; exit 0 ;;
 esac
 exit 0

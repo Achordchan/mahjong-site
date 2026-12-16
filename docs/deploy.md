@@ -331,6 +331,7 @@ Once the runner has deployed successfully, a revert past it changes those script
 `bash tests/deploy/run.sh` runs the deploy and rollback scripts against throwaway Git repositories, with docker and
 curl stubbed (Compose still renders the configuration, so the docker CLI with the compose plugin is needed): a
 successful deploy, a failed import with its retry and revert, a failed first backup, a file-backed config change
-with code rollback, an interrupted full restore, the refusals (stray files, binds outside the repository
-directories, `volumes_from`) and a revert to scripts older than the runner. The "Deploy script tests" workflow runs
+with code rollback, a full restore interrupted at each stage (including after the database was restored), the refusals (stray files, binds outside the repository
+directories, `volumes_from`) and a revert to scripts older than the runner. It refuses to run unless `docker` and `curl` resolve to
+its stubs. The "Deploy script tests" workflow runs
 it on every pull request that changes the scripts.

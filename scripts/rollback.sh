@@ -263,7 +263,14 @@ print("\n".join(sorted({(vols.get(v["source"]) or {}).get("name") or v["source"]
     fi
     # Only the database and the cache come back: no visitor, admin or WP-Cron can write, and the database can be read
     # before anything is restored.
-    docker compose up -d db redis
+    # --no-deps: a dependency of either (say a worker) must not start writing again.
+    docker compose up -d --no-deps db redis
+    local others
+    if ! others=$(docker compose ps --status running --services); then echo "cannot list the stack's services" >&2; exit 1; fi
+    others=$(grep -vx -e db -e redis <<< "$others" || true)
+    if [ -n "$others" ]; then
+      echo "services other than db and redis are running ($(echo $others)); stop them by hand first" >&2; exit 1
+    fi
     for i in $(seq 1 30); do
       if docker compose exec -T db healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1; then break; fi
       if [ "$i" = 30 ]; then echo "database not ready after 60 s" >&2; exit 1; fi
