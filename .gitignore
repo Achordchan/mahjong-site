@@ -12,3 +12,4 @@ local/
 .deploy-pending.tmp
 .rollback-dump
 .rollback-dump.tmp
+.compose-check.*

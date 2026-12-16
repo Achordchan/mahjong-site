@@ -21,12 +21,22 @@ function tg_warn($msg) { $GLOBALS['tg_failures']++; WP_CLI::warning($msg); }
 // Returns '' when a products.json record has everything the import below reads, else what is wrong.
 function tg_product_problem($d, $dir) {
     $is_str = function ($v) { return is_string($v) && trim($v) !== ''; };
-    $is_num = function ($v) { return (is_int($v) || is_float($v) || (is_string($v) && is_numeric($v))) && (float) $v >= 0; };
+    // Plain decimal notation only ("49", "49.5", 49): WooCommerce stores prices as decimal strings, and forms such as
+    // "1e2" or INF would be mangled by its sanitising.
+    $is_num = function ($v) {
+        if (is_int($v)) return $v >= 0;
+        if (is_float($v)) return is_finite($v) && $v >= 0;
+        return is_string($v) && preg_match('/^\d+(\.\d+)?$/', $v) === 1;
+    };
     $is_price = function ($v) use ($is_num) { return $is_num($v) && (float) $v > 0; };
     if (!is_array($d)) return 'not an object';
     foreach (['sku', 'name', 'slug', 'short_description', 'description_file', 'category', 'image', 'seo_title', 'meta_description'] as $k) {
         if (!$is_str($d[$k] ?? null)) return "missing $k";
     }
+    // SKUs are ASCII letters, digits, '.', '_' and '-', so the case-insensitive comparison below matches how the
+    // database (utf8mb4_unicode_ci) compares them; accented variants could otherwise collide unseen.
+    $sku_ok = function ($v) { return is_string($v) && preg_match('/^[A-Za-z0-9._-]+$/', $v) === 1; };
+    if (!$sku_ok($d['sku'])) return "SKU {$d['sku']} must use only A-Z, a-z, 0-9, '.', '_' and '-'";
     if (!is_file("$dir/{$d['description_file']}")) return "description file {$d['description_file']} not found";
     if (!$is_num($d['weight'] ?? null)) return 'missing or invalid weight';
     $dims = $d['dimensions'] ?? null;
@@ -41,6 +51,7 @@ function tg_product_problem($d, $dir) {
     if (!is_array($names) || !$names) return 'missing attribute(s)';
     foreach ($d['variations'] as $j => $v) {
         if (!is_array($v) || !$is_str($v['sku'] ?? null)) return "variation $j: missing sku";
+        if (!$sku_ok($v['sku'])) return "variation SKU {$v['sku']} must use only A-Z, a-z, 0-9, '.', '_' and '-'";
         if (isset($v['weight']) && !$is_num($v['weight'])) return "variation {$v['sku']}: invalid weight";
         if (isset($v['image']) && !$is_str($v['image'])) return "variation {$v['sku']}: invalid image";
         if (!$is_price($v['price'] ?? ($d['price'] ?? null))) return "variation {$v['sku']}: missing or invalid price";
@@ -50,6 +61,27 @@ function tg_product_problem($d, $dir) {
         }
     }
     return '';
+}
+// Records this import creates are listed in the tg_import_created option until scripts/deploy.sh reports a
+// successful deploy (wp option delete tg_import_created). If a deploy fails and a later commit removes their source
+// (for example a revert), the next import moves them to the trash instead of leaving them published.
+function tg_note_created($kind, $key, $id) {
+    $list = get_option('tg_import_created', []);
+    $list[] = ['kind' => $kind, 'key' => $key, 'id' => (int) $id];
+    update_option('tg_import_created', $list, false);
+}
+function tg_reconcile_created($kind, $current_keys) {
+    $list = get_option('tg_import_created', []);
+    if (!$list) return;
+    $keep = [];
+    foreach ($list as $e) {
+        if ($e['kind'] !== $kind || in_array($e['key'], $current_keys, true)) { $keep[] = $e; continue; }
+        if ($kind === 'category') $r = wp_delete_term($e['id'], 'product_cat');
+        else $r = wp_trash_post($e['id']);
+        if (!$r || is_wp_error($r)) { tg_warn("could not remove $kind {$e['key']} (#{$e['id']}) created by a failed deploy"); $keep[] = $e; }
+        else WP_CLI::log("removed $kind {$e['key']} (#{$e['id']}): created by a failed deploy, no longer in the repository");
+    }
+    update_option('tg_import_created', $keep, false);
 }
 // Optional JSON file: missing -> [], present but not a JSON object/array -> counted failure and [].
 function tg_json($file) {
@@ -66,6 +98,7 @@ foreach ($tg_do('categories') ? glob("$dir/*.json") : [] as $file) {
     if (!is_array($d) || empty($d['slug']) || !is_string($d['name'] ?? null) || trim($d['name']) === '') { tg_warn("skip $file: invalid JSON, no slug or no name"); continue; }
     $cats[] = $d;
 }
+if ($tg_do('categories')) tg_reconcile_created('category', array_column($cats, 'slug'));
 $ordered = [];
 while ($cats) {
     $known = array_column($ordered, 'slug');
@@ -92,7 +125,12 @@ foreach ($ordered as $d) {
         if (is_wp_error($r)) { tg_warn("category {$d['slug']}: " . $r->get_error_message()); continue; }
         $id = $term->term_id;
     }
-    else { $r = wp_insert_term($d['name'], 'product_cat', $args); if (is_wp_error($r)) { tg_warn($r->get_error_message()); continue; } $id = $r['term_id']; }
+    else {
+        $r = wp_insert_term($d['name'], 'product_cat', $args);
+        if (is_wp_error($r)) { tg_warn($r->get_error_message()); continue; }
+        $id = $r['term_id'];
+        tg_note_created('category', $d['slug'], $id);
+    }
     $html = "$dir/{$d['slug']}.html";
     if (is_file($html)) update_term_meta($id, 'tg_bottom_content', file_get_contents($html));
     // Yoast term SEO fields; re-save the term afterwards so Yoast rebuilds its indexable.
@@ -120,14 +158,19 @@ $page_meta = $tg_do('pages') ? tg_json('/content/pages/meta.json') : [];
 foreach ($page_meta as $slug => $m) {
     $page = get_page_by_path($slug);
     if (!$page) { tg_warn("no page /$slug/ for meta"); continue; }
-    update_post_meta($page->ID, '_yoast_wpseo_title', $m['seo_title'] ?? '');
-    update_post_meta($page->ID, '_yoast_wpseo_metadesc', $m['meta_description'] ?? '');
+    if (!is_array($m) || !is_string($m['seo_title'] ?? null) || trim($m['seo_title']) === ''
+        || !is_string($m['meta_description'] ?? null) || trim($m['meta_description']) === '') {
+        tg_warn("page /$slug/ meta not updated: needs non-empty seo_title and meta_description strings"); continue;
+    }
+    update_post_meta($page->ID, '_yoast_wpseo_title', $m['seo_title']);
+    update_post_meta($page->ID, '_yoast_wpseo_metadesc', $m['meta_description']);
     $r = wp_update_post(['ID' => $page->ID], true); // re-save so Yoast refreshes its indexable
     if (is_wp_error($r)) tg_warn("page /$slug/ meta re-save: " . $r->get_error_message());
 }
 // Posts: /content/posts/<slug>.json (title, excerpt, seo_title, meta_description, category, image, image_alt, date)
 // plus <slug>.html (post body). Creates or updates the post with that slug and publishes it.
 kses_remove_filters(); // posts carry inline SVG charts; content comes from this repo only.
+if ($tg_do('posts')) tg_reconcile_created('post', array_map(function ($f) { return basename($f, '.json'); }, glob('/content/posts/*.json')));
 foreach ($tg_do('posts') ? glob('/content/posts/*.json') : [] as $file) {
     $d = json_decode(file_get_contents($file), true);
     $slug = basename($file, '.json');
@@ -151,7 +194,7 @@ foreach ($tg_do('posts') ? glob('/content/posts/*.json') : [] as $file) {
     if (!empty($d['date'])) { $post['post_date'] = $d['date'] . ' 09:00:00'; }
     if ($cat_id) { $post['post_category'] = [$cat_id]; }
     if ($existing) { $post['ID'] = $existing[0]->ID; $id = wp_update_post($post, true); }
-    else { $id = wp_insert_post($post, true); }
+    else { $id = wp_insert_post($post, true); if (!is_wp_error($id)) tg_note_created('post', $slug, $id); }
     if (is_wp_error($id)) { tg_warn($id->get_error_message()); continue; }
     // Featured image: import once, keyed by file name.
     if (!empty($d['image']) && is_file("/content/posts/{$d['image']}")) {
@@ -227,7 +270,7 @@ if ($tg_do('products')) {
         if ($problem === '') {
             // Compared case-insensitively, like the database's utf8mb4_unicode_ci lookup.
             foreach (array_merge([$d['sku']], array_column($d['variations'] ?? [], 'sku')) as $sku) {
-                $key = mb_strtolower(trim($sku));
+                $key = strtolower($sku);
                 if (isset($seen[$key])) { $problem = "duplicate SKU $sku (also in {$seen[$key]})"; break; }
                 $seen[$key] = $d['sku'];
             }
@@ -239,16 +282,26 @@ if ($tg_do('products')) {
 }
 $saved = [];
 if ($products) {
+    tg_reconcile_created('product', array_column($products, 'sku'));
     foreach ($products as $d) {
         // Every image the product uses must resolve before anything is saved; otherwise its current images stay.
         $refs = array_merge([$d['image']], $d['gallery'], array_column($d['variations'] ?? [], 'image'));
         $html_src = file_get_contents('/content/products/' . $d['description_file']);
         preg_match_all('#<img src="img/([^"]+)"#', $html_src, $m1);
         preg_match_all('#<video src="img/([^"]+)" poster="img/([^"]+)"#', $html_src, $m2);
+        // Any local media reference, whatever the attribute order or quoting. The replacement below supports only
+        // the two documented layouts, so a reference in any other markup would be published broken: refuse it.
+        $loose = preg_match_all('#\b(?:src|poster)\s*=\s*["\']?img/#i', $html_src);
+        if ($loose !== count($m1[1]) + 2 * count($m2[1])) {
+            tg_warn("product {$d['sku']} not updated: {$d['description_file']} has img/ media outside the supported "
+                . '<img src="img/…"> and <video src="img/…" poster="img/…"> layouts');
+            continue;
+        }
         $refs = array_unique(array_filter(array_merge($refs, $m1[1], $m2[1], $m2[2]), 'is_string'));
         $unresolved = array_values(array_filter($refs, function ($f) { return !tg_attachment_by_file($f); }));
         if ($unresolved) { tg_warn("product {$d['sku']} not updated, images not found: " . implode(', ', $unresolved)); continue; }
         $id = wc_get_product_id_by_sku($d['sku']);
+        $was_new = !$id;
         $variable = !empty($d['variations']);
         $product = $id ? wc_get_product($id) : ($variable ? new WC_Product_Variable() : new WC_Product_Simple());
         if ($id && $variable && !$product->is_type('variable')) {
@@ -316,6 +369,7 @@ if ($products) {
             $product->set_default_attributes($defaults);
         }
         $id = $product->save();
+        if ($was_new) tg_note_created('product', $d['sku'], $id);
         if ($variable) {
             $keep = [];
             foreach ($d['variations'] as $v) {

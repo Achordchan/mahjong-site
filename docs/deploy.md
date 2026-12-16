@@ -59,7 +59,11 @@ boundary: keep the repository owner as the only person who can push or merge.
 # Do not git pull first: the first automatic deploy compares against the commit the server is on now.
 # (Before the pull request that adds deploy.sh is merged, fetch its branch instead of main.)
 cd /opt/tilegather && git fetch origin main
-git show FETCH_HEAD:scripts/deploy.sh > /usr/local/sbin/tilegather-deploy && chmod 755 /usr/local/sbin/tilegather-deploy
+# Install (and later update) the forced-command script atomically: a failed read never truncates the live copy.
+git show FETCH_HEAD:scripts/deploy.sh > /usr/local/sbin/.tilegather-deploy.new \
+  && bash -n /usr/local/sbin/.tilegather-deploy.new && chmod 755 /usr/local/sbin/.tilegather-deploy.new \
+  && mv -f /usr/local/sbin/.tilegather-deploy.new /usr/local/sbin/tilegather-deploy \
+  || { rm -f /usr/local/sbin/.tilegather-deploy.new; echo "deploy script NOT installed"; }
 ssh-keygen -t ed25519 -N '' -C 'github-actions-tilegather-deploy' -f /root/.ssh/tilegather_deploy
 echo "restrict,command=\"/usr/local/sbin/tilegather-deploy\" $(cat /root/.ssh/tilegather_deploy.pub)" >> /root/.ssh/authorized_keys
 # DEPLOY_KNOWN_HOSTS, read from the server's own host key (not from a network scan):

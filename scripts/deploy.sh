@@ -5,8 +5,8 @@
 # GitHub Actions reaches this through a dedicated SSH key whose authorized_keys line forces this command, so
 # that key can run nothing else. The forced command points at an installed copy outside the repo
 # (/usr/local/sbin/tilegather-deploy): pulling a new version of this file does not change what the key may run.
-# Install or update the copy by hand without moving the checkout (see docs/deploy.md):
-#   git fetch origin main && git show FETCH_HEAD:scripts/deploy.sh > /usr/local/sbin/tilegather-deploy
+# Install or update the copy by hand without moving the checkout, with the atomic temp-file-then-rename command in
+# docs/deploy.md (a failed read must never truncate the installed copy).
 #
 # Trust boundary: this runs as root and applies the repository's docker-compose.yml, so whoever can push to main
 # controls the server. Only the owner can push to main; keep it that way (see docs/deploy.md).
@@ -60,6 +60,13 @@ if [ -n "$WANT" ] && [[ $NEW != "$WANT"* ]]; then
   log "superseded: this run is for ${WANT:0:7} but origin/$BRANCH is at ${NEW:0:7}; nothing changed, the newer run deploys it."
   exit 78
 fi
+# A broken docker-compose.yml must never reach the checkout: every later deploy (and its backup) runs Compose
+# from this directory, so it would stay stuck. Validate the new file first, with this directory's .env.
+TMPC=$(mktemp "$APP_DIR/.compose-check.XXXXXX.yml")
+if ! git show "$NEW:docker-compose.yml" > "$TMPC" || ! docker compose --project-directory "$APP_DIR" -f "$TMPC" config -q; then
+  rm -f "$TMPC"; log "ERROR: docker-compose.yml at ${NEW:0:7} is invalid; nothing was changed."; exit 1
+fi
+rm -f "$TMPC"
 for c in "$OLD" "$BASE"; do
   if ! git merge-base --is-ancestor "$c" "$NEW"; then
     log "ERROR: commit ${c:0:7} on the server is not in origin/$BRANCH (history was rewritten or main was reset)."
@@ -83,8 +90,9 @@ TS=$(date +%Y%m%d-%H%M%S)
 )
 # The rollback dump is the one taken before the first attempt of the current change: retries of a failed deploy
 # dump a database that already holds part of the change, so they must not replace it. It is kept out of rotation
-# until a deploy succeeds.
-if [ ! -s .deploy-pending ] || [ ! -s .rollback-dump ] || [ ! -f "$(cat .rollback-dump)" ]; then
+# until a deploy succeeds. .rollback-dump is removed only by a successful deploy, so its presence alone means an
+# earlier attempt failed (even one whose plan had no steps, such as a docker-compose.yml-only change).
+if [ ! -s .rollback-dump ] || [ ! -f "$(cat .rollback-dump)" ]; then
   echo "backups/db-predeploy-$TS.sql.gz" > .rollback-dump.tmp
   mv .rollback-dump.tmp .rollback-dump
 fi
@@ -178,6 +186,11 @@ check_page() {
 ok=yes
 for path in / /shop/ /guides/; do check_page "$path" || { ok=no; break; }; done
 if [ "$ok" != yes ]; then exit 1; fi
+# Records the importer created are now part of a good deploy: stop tracking them for clean-up.
+if [ ${#SECTIONS[@]} -gt 0 ]; then
+  docker compose --profile tools run --rm -T wpcli wp option delete tg_import_created >/dev/null 2>&1 \
+    || log "WARNING: could not clear tg_import_created; records it lists are trashed if their source is later removed"
+fi
 echo "$NEW" > .deployed-commit.tmp
 mv .deployed-commit.tmp .deployed-commit
 rm -f .deploy-pending .rollback-dump
