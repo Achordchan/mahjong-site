@@ -103,13 +103,16 @@ back exactly (this also undoes orders and edits made since it was taken, so chec
 object cache so WordPress stops serving values cached from the failed deploy:
 
 ```
-gunzip -c <dump> | docker compose exec -T db sh -c 'MYSQL_PWD="$MARIADB_PASSWORD" exec mariadb -u"$MARIADB_USER" "$MARIADB_DATABASE"'
-docker compose --profile tools run --rm -T wpcli wp cache flush
+cd /opt/tilegather && bash -c 'set -euo pipefail; d="$1"; gzip -t "$d"
+  gunzip -c "$d" | docker compose exec -T db sh -c '\''MYSQL_PWD="$MARIADB_PASSWORD" exec mariadb -u"$MARIADB_USER" "$MARIADB_DATABASE"'\''
+  docker compose --profile tools run --rm -T wpcli wp cache flush' restore <dump>
 ```
 
-The rollback is done only when both commands succeed (the second prints `Success: The cache was flushed.`).
+It checks the archive first, stops at the first failure (pipefail also catches a truncated archive), and flushes
+the cache only after the whole restore succeeded. The rollback is done only when it exits 0 and prints
+`Success: The cache was flushed.`; on any error, stop and investigate before deploying again.
 
-If the kept dump from before a failed change goes missing or is damaged, the next deploy stops and says so rather
+If the kept dump from before a failed change goes missing or is damaged (or `.rollback-dump` itself is emptied), the next deploy stops and says so rather
 than treating a newer dump (which already holds part of the change) as the recovery point. Check the file; to
 accept the newest `backups/db-predeploy-*.sql.gz` instead, remove `/opt/tilegather/.rollback-dump` and deploy again.
 

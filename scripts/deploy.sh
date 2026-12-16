@@ -52,13 +52,16 @@ fi
 OLD=$(git rev-parse HEAD)
 # First run: the checkout is the last deployed state (it was updated only by hand until now).
 [ -s .deployed-commit ] || git rev-parse HEAD > .deployed-commit
-BASE=$(cat .deployed-commit)
-# .deploy-pending and .rollback-dump belong to the attempt that started from the commit in .deploy-attempt-base.
-# If that is no longer the last deployed commit, the attempt did succeed and was interrupted while finishing (after
-# .deployed-commit was written): its leftovers must not make this deploy redo its steps or keep its old dump.
-if [ -s .deploy-attempt-base ] && [ "$(cat .deploy-attempt-base)" != "$BASE" ]; then
-  log "clearing leftovers of a deploy that finished (it started from $(cut -c1-7 .deploy-attempt-base))"
-  rm -f .deploy-pending .rollback-dump .deploy-attempt-base
+# .deployed-commit: line 1 the last successfully deployed commit, line 2 the id of the attempt that deployed it.
+BASE=$(sed -n 1p .deployed-commit)
+DONE_ATTEMPT=$(sed -n 2p .deployed-commit)
+# .deploy-pending and .rollback-dump belong to the attempt named in .deploy-attempt. If .deployed-commit already
+# names that attempt, it succeeded and was interrupted while removing them (they are removed right after
+# .deployed-commit is replaced): discard them so this deploy neither redoes its steps nor keeps its old dump. This
+# also holds when a full sync redeploys the same commit.
+if [ -s .deploy-attempt ] && [ "$(cat .deploy-attempt)" = "$DONE_ATTEMPT" ]; then
+  log "clearing leftovers of attempt $(cat .deploy-attempt), which finished"
+  rm -f .deploy-pending .rollback-dump .deploy-attempt
 fi
 git fetch --quiet origin "$BRANCH"
 NEW=$(git rev-parse FETCH_HEAD)
@@ -83,7 +86,10 @@ for c in "$OLD" "$BASE"; do
 done
 
 # Recorded before any other attempt state, so the leftovers check above can always tell whose state it is.
-if [ ! -s .deploy-attempt-base ]; then echo "$BASE" > .deploy-attempt-base.tmp && mv .deploy-attempt-base.tmp .deploy-attempt-base; fi
+if [ ! -s .deploy-attempt ]; then
+  echo "$(date +%Y%m%d%H%M%S)-$$-$RANDOM" > .deploy-attempt.tmp && mv .deploy-attempt.tmp .deploy-attempt
+fi
+ATTEMPT=$(cat .deploy-attempt)
 
 # Backups hold customer data: readable by root only.
 TS=$(date +%Y%m%d-%H%M%S)
@@ -109,7 +115,7 @@ if ! take_dump "$TS"; then
   # a failed deploy, and the dump from before that change is kept and intact. The database may be down because of
   # the very change this run fixes (say a bad database setting in docker-compose.yml), so the checkout and the
   # containers are updated first; a fresh backup is then required before setup or imports touch the database.
-  if ! db_up && [ -s .rollback-dump ] && dump_ok "$(cat .rollback-dump)"; then
+  if ! db_up && [ -e .rollback-dump ] && dump_ok "$(cat .rollback-dump)"; then
     log "WARNING: database is down; updating containers first. $(cat .rollback-dump) holds the database from before the failed change."
     DB_RECOVERY=yes
   else
@@ -120,13 +126,15 @@ fi
 # dump a database that already holds part of the change, so they must not replace it. It is kept out of rotation
 # until a deploy succeeds. .rollback-dump is removed only by a successful deploy, so its presence alone means an
 # earlier attempt failed (even one whose plan had no steps, such as a docker-compose.yml-only change).
-if [ ! -s .rollback-dump ]; then
+# Created only when absent: an existing marker that is empty or names a bad file means the recovery point is lost.
+if [ ! -e .rollback-dump ]; then
   echo "backups/db-predeploy-$TS.sql.gz" > .rollback-dump.tmp
   mv .rollback-dump.tmp .rollback-dump
 elif ! dump_ok "$(cat .rollback-dump)"; then
   # The only recovery point from before the failed change is gone or damaged; a fresh dump would already hold part
   # of that change, so it must not silently take its place. A person decides.
-  log "ERROR: the backup from before the failed change ($(cat .rollback-dump)) is missing or damaged; nothing was changed."
+  REC=$(cat .rollback-dump)
+  log "ERROR: the backup from before the failed change (${REC:-none recorded: .rollback-dump is empty}) is missing or damaged; nothing was changed."
   log "Check it on the server. To accept the newest backups/db-predeploy-*.sql.gz (taken after part of the change) as the recovery point instead: rm $APP_DIR/.rollback-dump"
   exit 1
 fi
@@ -225,8 +233,8 @@ check_page() {
 ok=yes
 for path in / /shop/ /guides/; do check_page "$path" || { ok=no; break; }; done
 if [ "$ok" != yes ]; then exit 1; fi
-echo "$NEW" > .deployed-commit.tmp
+printf '%s\n%s\n' "$NEW" "$ATTEMPT" > .deployed-commit.tmp
 mv .deployed-commit.tmp .deployed-commit
-rm -f .deploy-pending .rollback-dump .deploy-attempt-base
+rm -f .deploy-pending .rollback-dump .deploy-attempt
 trap - EXIT
 log "deployed $(git log -1 --format='%h %s') (/, /shop/, /guides/ return 200)"
