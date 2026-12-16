@@ -38,7 +38,8 @@ sed -e "s#/opt/tilegather#$T/app#g" "$REPO/scripts/rollback.sh" > "$T/rollback.s
 # The copies must work on the temporary checkout only: an explicit check (errexit does not apply inside && lists).
 for f in "$T/deploy.sh" "$T/rollback.sh"; do
   if ! grep -qF -- "$T/app" "$f"; then echo "$f does not use the test checkout; not running"; exit 2; fi
-  if grep -qF /opt/tilegather "$f"; then echo "$f still names /opt/tilegather; not running"; exit 2; fi
+  rc=0; grep -qF /opt/tilegather "$f" || rc=$?
+  if [ "$rc" != 1 ]; then echo "$f still names /opt/tilegather or cannot be read; not running"; exit 2; fi
 done
 set +e
 
