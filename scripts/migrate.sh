@@ -40,7 +40,8 @@ M=$(git rev-parse --verify --quiet "$WANT^{commit}") || stop "$WANT is not a com
 git merge-base --is-ancestor "$M" FETCH_HEAD || stop "${M:0:7} is not on origin/$BRANCH"
 [ ! -e .deploy-attempt ] && [ ! -e .deploy-pending ] && [ ! -e .restore-in-progress ] \
   || stop "a failed deploy or a rollback is unfinished; finish it first (docs/deploy.md, Rollback)"
-[ -z "$(git status --porcelain --untracked-files=no)" ] || stop "tracked files changed on the server"
+STATUS=$(git status --porcelain --untracked-files=no) || stop "git status failed; nothing was changed"
+[ -z "$STATUS" ] || stop "tracked files changed on the server"
 # .migrate-in-progress: line 1 the full target commit, line 2 the id of the backup pair taken before anything changed.
 # It is written only once both backup files exist and the Compose file passed, right before the checkout moves.
 RESUME=""
@@ -48,6 +49,12 @@ if [ -e .migrate-in-progress ]; then
   [ -f .migrate-in-progress ] || stop ".migrate-in-progress is not a file; check it by hand"
   RM=$(sed -n 1p .migrate-in-progress); ID=$(sed -n 2p .migrate-in-progress)
   [ "$RM" = "$M" ] || stop "a migration to ${RM:0:7} is unfinished; finish it with $0 $RM, or abandon it (docs/deploy.md)"
+  # A run cut off between recording the commit and removing the marker: the migration is done, only the marker is left.
+  if [ "$BASE" = "$M" ] && [ "$HEAD" = "$M" ]; then
+    rm -f .migrate-in-progress
+    echo "${M:0:7} is already recorded as the last successful deploy; removed the leftover .migrate-in-progress"
+    exit 0
+  fi
   [[ $ID =~ ^premigrate-[0-9a-f]{7}-[0-9]{8}-[0-9]{6}-[0-9]+$ ]] && [ -f "backups/$ID.sql.gz" ] && [ -f "backups/$ID-uploads.tgz" ] \
     || stop "the backup recorded in .migrate-in-progress ($ID) is missing; check by hand before going on"
   [ "$HEAD" = "$BASE" ] || [ "$HEAD" = "$M" ] || stop "the checkout is at ${HEAD:0:7}, neither ${BASE:0:7} nor ${M:0:7}"
