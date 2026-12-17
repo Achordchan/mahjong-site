@@ -1,0 +1,89 @@
+# Deploy tilegather.com when main changes (merged pull request or direct push), or by hand from the Actions tab.
+# The job only runs for main in this repository, never for pull requests, forks or other branches. The secrets
+# live in the "production" environment, whose deployment branches are limited to main, so a workflow edited on
+# another branch cannot read them either.
+#
+# Environment secrets (Settings > Environments > production):
+#   DEPLOY_SSH_KEY      private half of the deploy-only key; on the server its authorized_keys line forces
+#                       /usr/local/sbin/tilegather-deploy, so the key cannot open a shell or run anything else
+#   DEPLOY_HOST         server address
+#   DEPLOY_USER         SSH user that owns the forced-command key (root on this server)
+#   DEPLOY_PORT         SSH port (optional, default 22)
+#   DEPLOY_KNOWN_HOSTS  the server's host key line(s), so the runner refuses an impostor server
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      full_sync:
+        description: Also re-run setup-wordpress.sh and import every content section (resets store settings to the repo's values)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# No concurrency group: GitHub keeps only one pending run per group, so a re-run of an old run could cancel the
+# pending run of the newest commit. Runs are serialized on the server instead (deploy lock, waiting up to 45 min),
+# and a run for a commit that is no longer main's head exits 78 (superseded) without changing anything.
+
+jobs:
+  deploy:
+    if: github.repository == 'Achordchan/mahjong-site' && github.ref == 'refs/heads/main'
+    environment: production
+    runs-on: ubuntu-latest
+    # Server side at most: 45 min lock wait + backup, Compose and imports + 5 min health checks.
+    timeout-minutes: 75
+    steps:
+      - name: Check secrets
+        env:
+          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          USER: ${{ secrets.DEPLOY_USER }}
+          KNOWN: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          missing=""
+          [ -n "$KEY" ] || missing="$missing DEPLOY_SSH_KEY"
+          [ -n "$HOST" ] || missing="$missing DEPLOY_HOST"
+          [ -n "$USER" ] || missing="$missing DEPLOY_USER"
+          [ -n "$KNOWN" ] || missing="$missing DEPLOY_KNOWN_HOSTS"
+          if [ -n "$missing" ]; then echo "::error::Missing production environment secrets:$missing (see docs/deploy.md)"; exit 1; fi
+
+      - name: Run the server deploy
+        id: deploy
+        env:
+          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          USER: ${{ secrets.DEPLOY_USER }}
+          PORT: ${{ secrets.DEPLOY_PORT }}
+          KNOWN: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          FULL: ${{ inputs.full_sync && ' full' || '' }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$KNOWN" > ~/.ssh/known_hosts && chmod 600 ~/.ssh/known_hosts
+          # The server runs only its forced deploy command; it accepts the text "deploy <sha> [full]" and nothing else.
+          # Exit 78 = main moved on since this run started: nothing was changed and the newer run deploys.
+          status=0
+          ssh -i ~/.ssh/deploy_key -p "${PORT:-22}" \
+            -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes \
+            -o ConnectTimeout=20 -o ServerAliveInterval=30 \
+            "$USER@$HOST" "deploy ${GITHUB_SHA}${FULL}" || status=$?
+          if [ "$status" = 75 ]; then echo "::error::The server was busy (another deploy, rollback or backup) for 45 min; nothing was changed. Re-run this workflow."; fi
+          if [ "$status" = 78 ]; then echo "::notice::Superseded by a newer commit on main; not deployed by this run"; echo "superseded=1" >> "$GITHUB_OUTPUT"; exit 0; fi
+          exit "$status"
+
+      - name: Check the live site
+        if: steps.deploy.outputs.superseded != '1'
+        run: |
+          for path in / /shop/ /guides/; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -L --max-time 30 "https://tilegather.com$path")
+            echo "$path -> $code"
+            [ "$code" = 200 ] || { echo "::error::https://tilegather.com$path returned $code"; exit 1; }
+          done
+
+      - name: Remove the key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key

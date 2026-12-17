@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stand-in for curl in tests/deploy/run.sh: every page answers 200.
+echo "CURL [$*]" >> "$DLOG"
+echo 200

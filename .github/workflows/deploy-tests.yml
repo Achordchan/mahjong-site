@@ -1,0 +1,22 @@
+# Regression tests for the server's deploy and rollback scripts (tests/deploy/run.sh), on every pull request and push
+# that changes them. They run against throwaway Git repositories with docker and curl stubbed (Compose still renders
+# the configuration), so they need no secrets and touch no server.
+name: Deploy script tests
+
+on:
+  pull_request:
+    paths: [scripts/**, tests/deploy/**, docker-compose.yml, .env.example, .github/workflows/deploy-tests.yml]
+  push:
+    branches: [main]
+    paths: [scripts/**, tests/deploy/**, docker-compose.yml, .env.example, .github/workflows/deploy-tests.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tests/deploy/run.sh

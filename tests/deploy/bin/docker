@@ -1,0 +1,42 @@
+#!/bin/bash
+# Stand-in for the docker CLI in tests/deploy/run.sh. Compose's own config rendering runs the real CLI ($REAL_DOCKER);
+# everything that would touch containers, volumes or the database is simulated. Every call is logged to $DLOG.
+# Failure switches (a file path in the variable; the switch is on while the file exists):
+#   DUMPFAIL mariadb-dump fails   REDISFAIL FLUSHALL fails   IMPFAIL import fails   DOWNFAIL compose down fails
+#   MARIAFAIL a mariadb client run fails   UPFAIL compose up -d --remove-orphans fails   OTHERUP another service runs
+echo "DOCKER [$*]" >> "$DLOG"
+on() { [ -n "${!1:-}" ] && [ -f "${!1}" ]; }
+case "$*" in
+  "compose config --format json"|"compose config --services"|"compose config --environment"|"compose --profile tools config --format json")
+    exec "$REAL_DOCKER" "$@" ;;
+esac
+if [[ "$1 $2" == "compose --project-directory" ]]; then
+  case "${@: -3}" in *"config --format json"|*" config -q") exec "$REAL_DOCKER" "$@" ;; esac
+  # project_name(): the plain YAML render
+  if [[ "${@: -1}" == config ]]; then exec "$REAL_DOCKER" "$@"; fi
+  if [[ "${@: -2}" == "ps -q" ]]; then exit 0; fi
+fi
+# Volumes: one file per volume in $VOLDIR, holding its labels as key=value lines.
+if [[ "$1 $2" == "volume ls" ]]; then ls "$VOLDIR"; exit 0; fi
+if [[ "$1 $2" == "volume inspect" ]]; then
+  lab=${4#*\"}; lab=${lab%%\"*}; f="$VOLDIR/${@: -1}"; [ -f "$f" ] || exit 1; sed -n "s/^$lab=//p" "$f"; exit 0
+fi
+# Containers: none of another application; this site's containers use its volumes.
+if [[ "$1 $2" == "ps -a" && "$*" == *"volume="* ]]; then
+  for a in "$@"; do case "$a" in volume=*) v=${a#volume=} ;; esac; done
+  [ -f "$VOLDIR/$v" ] && echo "c-$v $APP"
+  exit 0
+fi
+if [[ "$1 $2" == "ps -a" || "$1 $2" == "ps -q" || "$1 $2" == "container ls" ]]; then exit 0; fi
+case "$*" in
+  *mariadb-dump*) on DUMPFAIL && exit 1; echo "-- dump"; exit 0 ;;
+  *"SELECT COUNT"*) echo 0; exit 0 ;;
+  *"exec mariadb"*|*"exec -T db sh -c"*) cat >/dev/null; on MARIAFAIL && exit 1; exit 0 ;;
+  *"redis-cli PING"*) echo PONG; exit 0 ;;
+  *"redis-cli FLUSHALL"*) echo OK; on REDISFAIL && exit 1; exit 0 ;;
+  *import-content.php*) on IMPFAIL && exit 4; exit 0 ;;
+  "compose down --remove-orphans") on DOWNFAIL && exit 1; exit 0 ;;
+  "compose up -d --remove-orphans") on UPFAIL && exit 1; exit 0 ;;
+  "compose ps --status running --services") echo db; echo redis; on OTHERUP && echo worker; exit 0 ;;
+esac
+exit 0

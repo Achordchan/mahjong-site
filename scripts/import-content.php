@@ -4,17 +4,124 @@
  * Run: docker compose --profile tools run --rm wpcli wp eval-file /scripts/import-content.php
  * JSON keys: slug, name, seo_title, meta_description, intro, parent (optional slug).
  * Also imports pages (/content/pages) and guide posts (/content/posts).
+ * Sections: pass any of categories pages posts products as arguments to import only those
+ * (scripts/deploy.sh passes the sections whose content changed); no arguments imports everything.
+ * The repository is the source of truth for what it imports: a section's import overwrites admin edits to the
+ * same items (product names, prices, publish status, variations). Existing stock status is kept.
+ * It only creates and updates: removing a file from the repository (including reverting a commit, after a failed
+ * deploy or otherwise) does not unpublish or delete what it imported. One exception: a variation dropped from a
+ * variable product in products.json is deleted permanently, and putting it back creates a new variation (new ID,
+ * default stock settings). Retract content in WordPress admin; to get back exactly what was there before a failed
+ * deploy, restore the database dump that scripts/deploy.sh names when it fails (see Rollback in docs/deploy.md).
+ * scripts/deploy.sh runs this only from a commit carrying the next line (older versions imported every section and
+ * did not report items they skipped):
+ * tilegather-deploy-contract: 1
  */
-$dir = '/content/categories';
-foreach (glob("$dir/*.json") as $file) {
+$tg_sections = !empty($args) ? $args : ['categories', 'pages', 'posts', 'products'];
+foreach ($tg_sections as $s) {
+    if (!in_array($s, ['categories', 'pages', 'posts', 'products'], true)) WP_CLI::error("unknown section $s");
+}
+$tg_do = function ($s) use ($tg_sections) { return in_array($s, $tg_sections, true); };
+// Every item that cannot be imported is reported and counted; the run then exits non-zero (see the end of the file)
+// so a deploy does not pass with content silently left out.
+$GLOBALS['tg_failures'] = 0;
+function tg_warn($msg) { $GLOBALS['tg_failures']++; WP_CLI::warning($msg); }
+// Returns '' when a products.json record has everything the import below reads, else what is wrong.
+function tg_product_problem($d, $dir) {
+    $is_str = function ($v) { return is_string($v) && trim($v) !== ''; };
+    // Plain decimal notation only ("49", "49.5", 49): WooCommerce stores prices as decimal strings, and forms such as
+    // "1e2" or INF would be mangled by its sanitising.
+    $is_num = function ($v) {
+        if (is_int($v)) return $v >= 0;
+        if (is_float($v)) return is_finite($v) && $v >= 0;
+        return is_string($v) && preg_match('/^\d+(\.\d+)?$/D', $v) === 1;
+    };
+    $is_price = function ($v) use ($is_num) { return $is_num($v) && (float) $v > 0; };
+    if (!is_array($d)) return 'not an object';
+    foreach (['sku', 'name', 'slug', 'short_description', 'description_file', 'category', 'image', 'seo_title', 'meta_description'] as $k) {
+        if (!$is_str($d[$k] ?? null)) return "missing $k";
+    }
+    // SKUs are ASCII letters, digits, '.', '_' and '-', so the case-insensitive comparison below matches how the
+    // database (utf8mb4_unicode_ci) compares them; accented variants could otherwise collide unseen.
+    $sku_ok = function ($v) { return is_string($v) && preg_match('/^[A-Za-z0-9._-]+$/D', $v) === 1; };
+    if (!$sku_ok($d['sku'])) return "SKU {$d['sku']} must use only A-Z, a-z, 0-9, '.', '_' and '-'";
+    if (!is_file("$dir/{$d['description_file']}")) return "description file {$d['description_file']} not found";
+    if (!$is_num($d['weight'] ?? null)) return 'missing or invalid weight';
+    $dims = $d['dimensions'] ?? null;
+    if (!is_array($dims) || !array_is_list($dims) || count($dims) !== 3 || count(array_filter($dims, $is_num)) !== 3) {
+        return 'dimensions must be a list of three numbers [length, width, height]';
+    }
+    if (!is_array($d['gallery'] ?? null) || !array_is_list($d['gallery']) || count(array_filter($d['gallery'], $is_str)) !== count($d['gallery'])) return 'gallery must be a list of file names';
+    if (isset($d['upsells']) && (!is_array($d['upsells']) || !array_is_list($d['upsells']) || count(array_filter($d['upsells'], $is_str)) !== count($d['upsells']))) return 'upsells must be a list of SKUs';
+    // No variations (absent, null or []) means a simple product; anything else must be a non-empty list, because
+    // the saving code reads variations[0] for the default option.
+    if (($d['variations'] ?? null) === null || $d['variations'] === []) {
+        return $is_price($d['price'] ?? null) ? '' : 'missing or invalid price';
+    }
+    if (!is_array($d['variations']) || !array_is_list($d['variations'])) return 'variations must be a list';
+    $names = $d['attributes'] ?? (isset($d['attribute']) ? [$d['attribute']] : null);
+    if (!is_array($names) || !$names) return 'missing attribute(s)';
+    foreach ($d['variations'] as $j => $v) {
+        if (!is_array($v) || !$is_str($v['sku'] ?? null)) return "variation $j: missing sku";
+        if (!$sku_ok($v['sku'])) return "variation SKU {$v['sku']} must use only A-Z, a-z, 0-9, '.', '_' and '-'";
+        if (isset($v['weight']) && !$is_num($v['weight'])) return "variation {$v['sku']}: invalid weight";
+        if (isset($v['image']) && !$is_str($v['image'])) return "variation {$v['sku']}: invalid image";
+        if (!$is_price($v['price'] ?? ($d['price'] ?? null))) return "variation {$v['sku']}: missing or invalid price";
+        foreach ($names as $n) {
+            $val = isset($d['attributes']) ? ($v['attrs'][$n] ?? null) : ($v['option'] ?? null);
+            if (!$is_str($val)) return "variation {$v['sku']}: missing value for $n";
+        }
+    }
+    return '';
+}
+// Optional JSON file: missing -> [], present but not a JSON object/array -> counted failure and [].
+function tg_json($file) {
+    if (!is_file($file)) return [];
     $d = json_decode(file_get_contents($file), true);
-    if (!$d || empty($d['slug'])) { WP_CLI::warning("skip $file"); continue; }
+    if (!is_array($d)) { tg_warn("invalid JSON in $file"); return []; }
+    return $d;
+}
+$dir = '/content/categories';
+// Parents first: a category whose parent does not exist yet waits for a later pass, so file order does not matter.
+$cats = [];
+foreach ($tg_do('categories') ? glob("$dir/*.json") : [] as $file) {
+    $d = json_decode(file_get_contents($file), true);
+    if (!is_array($d) || !is_string($d['slug'] ?? null) || $d['slug'] === '' || !is_string($d['name'] ?? null) || trim($d['name']) === '') {
+        tg_warn("skip $file: invalid JSON, no slug or no name"); continue;
+    }
+    $cats[] = $d;
+}
+$ordered = [];
+while ($cats) {
+    $known = array_column($ordered, 'slug');
+    $ready = array_filter($cats, function ($d) use ($known) {
+        return empty($d['parent']) || in_array($d['parent'], $known, true) || get_term_by('slug', $d['parent'], 'product_cat');
+    });
+    if (!$ready) {
+        foreach ($cats as $d) tg_warn("category {$d['slug']}: parent {$d['parent']} not found");
+        break;
+    }
+    foreach ($ready as $k => $d) { $ordered[] = $d; unset($cats[$k]); }
+}
+foreach ($ordered as $d) {
     $parent = 0;
-    if (!empty($d['parent'])) { $p = get_term_by('slug', $d['parent'], 'product_cat'); $parent = $p ? $p->term_id : 0; }
+    if (!empty($d['parent'])) {
+        $p = get_term_by('slug', $d['parent'], 'product_cat');
+        if (!$p) { tg_warn("category {$d['slug']}: parent {$d['parent']} was not created"); continue; }
+        $parent = $p->term_id;
+    }
     $term = get_term_by('slug', $d['slug'], 'product_cat');
     $args = ['name' => $d['name'], 'slug' => $d['slug'], 'description' => $d['intro'] ?? '', 'parent' => $parent];
-    if ($term) { wp_update_term($term->term_id, 'product_cat', $args); $id = $term->term_id; }
-    else { $r = wp_insert_term($d['name'], 'product_cat', $args); if (is_wp_error($r)) { WP_CLI::warning($r->get_error_message()); continue; } $id = $r['term_id']; }
+    if ($term) {
+        $r = wp_update_term($term->term_id, 'product_cat', $args);
+        if (is_wp_error($r)) { tg_warn("category {$d['slug']}: " . $r->get_error_message()); continue; }
+        $id = $term->term_id;
+    }
+    else {
+        $r = wp_insert_term($d['name'], 'product_cat', $args);
+        if (is_wp_error($r)) { tg_warn($r->get_error_message()); continue; }
+        $id = $r['term_id'];
+    }
     $html = "$dir/{$d['slug']}.html";
     if (is_file($html)) update_term_meta($id, 'tg_bottom_content', file_get_contents($html));
     // Yoast term SEO fields; re-save the term afterwards so Yoast rebuilds its indexable.
@@ -23,35 +130,46 @@ foreach (glob("$dir/*.json") as $file) {
             'wpseo_title' => $d['seo_title'] ?? '',
             'wpseo_desc'  => $d['meta_description'] ?? '',
         ]);
-        wp_update_term($id, 'product_cat', ['description' => $d['intro'] ?? '']);
+        $r = wp_update_term($id, 'product_cat', ['description' => $d['intro'] ?? '']);
+        if (is_wp_error($r)) { tg_warn("category {$d['slug']} SEO re-save: " . $r->get_error_message()); continue; }
     }
     WP_CLI::success("{$d['slug']} (#$id)");
 }
 // Pages: /content/pages/<slug>.html replaces the content of the page with that slug.
-foreach (glob('/content/pages/*.html') as $file) {
+foreach ($tg_do('pages') ? glob('/content/pages/*.html') : [] as $file) {
     $slug = basename($file, '.html');
     $page = get_page_by_path($slug);
-    if (!$page) { WP_CLI::warning("no page /$slug/"); continue; }
-    wp_update_post(['ID' => $page->ID, 'post_content' => file_get_contents($file)]);
+    if (!$page) { tg_warn("no page /$slug/"); continue; }
+    $r = wp_update_post(['ID' => $page->ID, 'post_content' => file_get_contents($file)], true);
+    if (is_wp_error($r)) { tg_warn("page /$slug/: " . $r->get_error_message()); continue; }
     WP_CLI::success("page /$slug/");
 }
 // Page SEO: /content/pages/meta.json maps a page slug (also home, guides, shop) to its Yoast title and description.
-$page_meta = json_decode((string) @file_get_contents('/content/pages/meta.json'), true) ?: [];
+$page_meta = $tg_do('pages') ? tg_json('/content/pages/meta.json') : [];
 foreach ($page_meta as $slug => $m) {
     $page = get_page_by_path($slug);
-    if (!$page) { WP_CLI::warning("no page /$slug/ for meta"); continue; }
-    update_post_meta($page->ID, '_yoast_wpseo_title', $m['seo_title'] ?? '');
-    update_post_meta($page->ID, '_yoast_wpseo_metadesc', $m['meta_description'] ?? '');
-    wp_update_post(['ID' => $page->ID]); // re-save so Yoast refreshes its indexable
+    if (!$page) { tg_warn("no page /$slug/ for meta"); continue; }
+    if (!is_array($m) || !is_string($m['seo_title'] ?? null) || trim($m['seo_title']) === ''
+        || !is_string($m['meta_description'] ?? null) || trim($m['meta_description']) === '') {
+        tg_warn("page /$slug/ meta not updated: needs non-empty seo_title and meta_description strings"); continue;
+    }
+    update_post_meta($page->ID, '_yoast_wpseo_title', $m['seo_title']);
+    update_post_meta($page->ID, '_yoast_wpseo_metadesc', $m['meta_description']);
+    $r = wp_update_post(['ID' => $page->ID], true); // re-save so Yoast refreshes its indexable
+    if (is_wp_error($r)) tg_warn("page /$slug/ meta re-save: " . $r->get_error_message());
 }
 // Posts: /content/posts/<slug>.json (title, excerpt, seo_title, meta_description, category, image, image_alt, date)
 // plus <slug>.html (post body). Creates or updates the post with that slug and publishes it.
 kses_remove_filters(); // posts carry inline SVG charts; content comes from this repo only.
-foreach (glob('/content/posts/*.json') as $file) {
+foreach ($tg_do('posts') ? glob('/content/posts/*.json') : [] as $file) {
     $d = json_decode(file_get_contents($file), true);
     $slug = basename($file, '.json');
     $html = "/content/posts/$slug.html";
-    if (!$d || !is_file($html)) { WP_CLI::warning("skip post $slug"); continue; }
+    if (is_array($d) && (!is_string($d['title'] ?? null) || trim($d['title']) === '')) { tg_warn("skip post $slug: missing title"); continue; }
+    if (is_array($d) && !empty($d['image']) && (!is_string($d['image']) || !is_file("/content/posts/{$d['image']}"))) {
+        tg_warn("skip post $slug: image file content/posts/" . (is_string($d['image']) ? $d['image'] : '?') . " not found"); continue;
+    }
+    if (!is_array($d) || !is_file($html)) { tg_warn("skip post $slug: invalid JSON or missing $slug.html"); continue; }
     $existing = get_posts(['name' => $slug, 'post_type' => 'post', 'post_status' => 'any', 'numberposts' => 1]);
     $cat_id = 0;
     if (!empty($d['category'])) {
@@ -67,7 +185,7 @@ foreach (glob('/content/posts/*.json') as $file) {
     if ($cat_id) { $post['post_category'] = [$cat_id]; }
     if ($existing) { $post['ID'] = $existing[0]->ID; $id = wp_update_post($post, true); }
     else { $id = wp_insert_post($post, true); }
-    if (is_wp_error($id)) { WP_CLI::warning($id->get_error_message()); continue; }
+    if (is_wp_error($id)) { tg_warn($id->get_error_message()); continue; }
     // Featured image: import once, keyed by file name.
     if (!empty($d['image']) && is_file("/content/posts/{$d['image']}")) {
         $att = get_posts(['post_type' => 'attachment', 'meta_key' => '_tg_source', 'meta_value' => $d['image'], 'numberposts' => 1]);
@@ -78,7 +196,7 @@ foreach (glob('/content/posts/*.json') as $file) {
             require_once ABSPATH . 'wp-admin/includes/media.php';
             $tmp = wp_tempnam($d['image']); copy("/content/posts/{$d['image']}", $tmp);
             $att_id = media_handle_sideload(['name' => $d['image'], 'tmp_name' => $tmp], $id);
-            if (is_wp_error($att_id)) { WP_CLI::warning($att_id->get_error_message()); $att_id = 0; }
+            if (is_wp_error($att_id)) { tg_warn($att_id->get_error_message()); $att_id = 0; }
             else { update_post_meta($att_id, '_tg_source', $d['image']); }
         }
         if ($att_id) {
@@ -127,8 +245,59 @@ function tg_attachment_by_file($file) {
     return (int) $id;
 }
 $pfile = '/content/products/products.json';
-if (is_file($pfile) && function_exists('wc_get_product')) {
-    foreach (json_decode(file_get_contents($pfile), true) as $d) {
+$products = [];
+if ($tg_do('products')) {
+    if (!function_exists('wc_get_product')) WP_CLI::error('products section requested but WooCommerce is not active');
+    if (!is_file($pfile)) WP_CLI::error("products section requested but $pfile is missing");
+    $failures_before = $GLOBALS['tg_failures'];
+    $products = tg_json($pfile);
+    // Decoded again without converting objects, because {} and [] both become an empty PHP array: the catalog
+    // must be a JSON array, and so must its list fields (checked below).
+    $raw = json_decode(file_get_contents($pfile));
+    if ($GLOBALS['tg_failures'] === $failures_before && !is_array($raw)) { tg_warn("$pfile must be a JSON list of products"); $products = []; }
+    // Validate the whole catalog first; one bad record stops the products section before anything is saved.
+    $bad = 0; $seen = [];
+    foreach ($products as $i => $d) {
+        $problem = tg_product_problem($d, '/content/products');
+        // Fields that hold lists must be JSON arrays: {} would decode to an empty PHP array and clear them silently.
+        foreach (['variations', 'gallery', 'upsells', 'dimensions', 'attributes'] as $k) {
+            $rv = is_object($raw[$i] ?? null) ? ($raw[$i]->$k ?? null) : null;
+            if ($problem === '' && $rv !== null && !is_array($rv)) $problem = "$k must be a list";
+        }
+        // SKUs are how records find their WooCommerce products, so each must be unique across products and
+        // variations; the category must already exist (the categories section runs before this one).
+        if ($problem === '') {
+            // Compared case-insensitively, like the database's utf8mb4_unicode_ci lookup.
+            foreach (array_merge([$d['sku']], array_column($d['variations'] ?? [], 'sku')) as $sku) {
+                $key = strtolower($sku);
+                if (isset($seen[$key])) { $problem = "duplicate SKU $sku (also in {$seen[$key]})"; break; }
+                $seen[$key] = $d['sku'];
+            }
+        }
+        if ($problem === '' && !get_term_by('slug', $d['category'], 'product_cat')) $problem = "category {$d['category']} does not exist";
+        if ($problem !== '') { tg_warn("$pfile item $i" . (is_array($d) && isset($d['sku']) ? " ({$d['sku']})" : '') . ": $problem"); $bad++; }
+    }
+    if ($bad) $products = [];
+}
+$saved = [];
+if ($products) {
+    foreach ($products as $d) {
+        // Every image the product uses must resolve before anything is saved; otherwise its current images stay.
+        $refs = array_merge([$d['image']], $d['gallery'], array_column($d['variations'] ?? [], 'image'));
+        $html_src = file_get_contents('/content/products/' . $d['description_file']);
+        preg_match_all('#<img src="img/([^"]+)"#', $html_src, $m1);
+        preg_match_all('#<video src="img/([^"]+)" poster="img/([^"]+)"#', $html_src, $m2);
+        // Any local media reference, whatever the attribute order or quoting. The replacement below supports only
+        // the two documented layouts, so a reference in any other markup would be published broken: refuse it.
+        $loose = preg_match_all('#\b(?:src|poster)\s*=\s*["\']?img/#i', $html_src);
+        if ($loose !== count($m1[1]) + 2 * count($m2[1])) {
+            tg_warn("product {$d['sku']} not updated: {$d['description_file']} has img/ media outside the supported "
+                . '<img src="img/…"> and <video src="img/…" poster="img/…"> layouts');
+            continue;
+        }
+        $refs = array_unique(array_filter(array_merge($refs, $m1[1], $m2[1], $m2[2]), 'is_string'));
+        $unresolved = array_values(array_filter($refs, function ($f) { return !tg_attachment_by_file($f); }));
+        if ($unresolved) { tg_warn("product {$d['sku']} not updated, images not found: " . implode(', ', $unresolved)); continue; }
         $id = wc_get_product_id_by_sku($d['sku']);
         $variable = !empty($d['variations']);
         $product = $id ? wc_get_product($id) : ($variable ? new WC_Product_Variable() : new WC_Product_Simple());
@@ -173,7 +342,7 @@ if (is_file($pfile) && function_exists('wc_get_product')) {
         $gallery = [];
         foreach ($d['gallery'] as $g) { $gid = tg_attachment_by_file($g); if ($gid) $gallery[] = $gid; else $missing[] = $g; }
         $product->set_gallery_image_ids($gallery);
-        if (!$variable) { $product->set_regular_price($d['price']); $product->set_stock_status('instock'); }
+        if (!$variable) { $product->set_regular_price($d['price']); if (!$id) $product->set_stock_status('instock'); }
         else {
             // One attribute ("attribute" + variations[].option) or several
             // ("attributes": [names] + variations[].attrs: {name: value}).
@@ -210,8 +379,7 @@ if (is_file($pfile) && function_exists('wc_get_product')) {
                 $var->set_regular_price($v['price'] ?? $d['price']);
                 $var->set_weight($v['weight'] ?? '');
                 $var->set_description($v['note'] ?? '');
-                $var->set_stock_status('instock');
-                $var->set_manage_stock(false);
+                if (!$vid) { $var->set_stock_status('instock'); $var->set_manage_stock(false); }
                 $var->set_status('publish');
                 $vimg = !empty($v['image']) ? tg_attachment_by_file($v['image']) : 0;
                 if (!empty($v['image']) && !$vimg) $missing[] = $v['image'];
@@ -226,24 +394,30 @@ if (is_file($pfile) && function_exists('wc_get_product')) {
         update_post_meta($id, '_yoast_wpseo_title', $d['seo_title']);
         update_post_meta($id, '_yoast_wpseo_metadesc', $d['meta_description']);
         $note = $missing ? ' (missing images: ' . implode(', ', array_unique($missing)) . ')' : '';
+        $saved[$d['sku']] = true;
         WP_CLI::success("product {$d['sku']} (#$id)$note");
     }
-    // "Pairs well with": products.json "upsells" lists SKUs, set once every product exists.
-    foreach (json_decode(file_get_contents($pfile), true) as $d) {
-        if (!isset($d['upsells'])) continue;
+    // "Pairs well with": products.json "upsells" lists SKUs, set once every product exists. Only products saved above
+    // are touched, and a list with an unknown SKU is reported instead of being saved without it.
+    foreach ($products as $d) {
+        if (!isset($d['upsells']) || empty($saved[$d['sku']])) continue;
         $p = wc_get_product(wc_get_product_id_by_sku($d['sku']));
-        if (!$p) continue;
-        $p->set_upsell_ids(array_values(array_filter(array_map('wc_get_product_id_by_sku', $d['upsells']))));
+        if (!$p) { tg_warn("upsells for {$d['sku']}: product not found"); continue; }
+        $ids = array_map('wc_get_product_id_by_sku', $d['upsells']);
+        $unknown = array_values(array_diff_key($d['upsells'], array_filter($ids)));
+        if ($unknown) { tg_warn("upsells for {$d['sku']} not updated, unknown SKUs: " . implode(', ', $unknown)); continue; }
+        $p->set_upsell_ids(array_values($ids));
         $p->save();
     }
 }
 delete_transient('tg_top_cat_slugs');
 // Image alt text: /content/products/image-alts.json maps a media file name to its alt text.
-$alts = json_decode((string) @file_get_contents('/content/products/image-alts.json'), true) ?: [];
+$alts = $tg_do('products') ? tg_json('/content/products/image-alts.json') : [];
 foreach ($alts as $file => $alt) {
     $aid = tg_attachment_by_file($file);
     if ($aid) update_post_meta($aid, '_wp_attachment_image_alt', $alt);
-    else WP_CLI::warning("alt: no media $file");
+    else tg_warn("alt: no media $file");
 }
 WP_CLI::success(count($alts) . ' image alts set');
 flush_rewrite_rules(false);
+if ($GLOBALS['tg_failures'] > 0) WP_CLI::error($GLOBALS['tg_failures'] . ' item(s) could not be imported; see the warnings above');

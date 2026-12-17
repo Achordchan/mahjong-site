@@ -1,13 +1,33 @@
 #!/bin/sh
-# First-time WordPress + WooCommerce setup for Tilegather. Idempotent: safe to re-run.
-# Run: docker compose --profile tools run --rm wpcli sh /scripts/setup-wordpress.sh
+# WordPress + WooCommerce setup for Tilegather. Idempotent: safe to re-run.
+# First install (by hand, once): docker compose --profile tools run --rm -e TG_BOOTSTRAP=1 wpcli sh /scripts/setup-wordpress.sh
+# Later runs (deploys):          docker compose --profile tools run --rm wpcli sh /scripts/setup-wordpress.sh
 # Needs env from .env (passed by docker compose): SITE_URL SITE_TITLE SITE_TAGLINE WP_ADMIN_*.
+# scripts/deploy.sh runs this only from a commit carrying the next line (older versions deleted files on a live site):
+# tilegather-deploy-contract: 1
 set -eu
 cd /var/www/html
 # Option update that does not abort when the value is unchanged.
 opt() { wp option update "$@" >/dev/null 2>&1 || wp option get "$1" >/dev/null 2>&1 || echo "WARN: could not set $1"; }
 
-if ! wp core is-installed 2>/dev/null; then
+# Files: on an existing site the only file change this script can make is installing a plugin that is missing (its
+# directory; WordPress loads only plugins the database lists as active). It never deletes files and never adds the
+# Redis object-cache drop-in (wp-content/object-cache.php, which WordPress loads whatever the database says), so a
+# full rollback (database restored, files kept) leaves WordPress loading exactly the code it loaded before. The
+# clean-up of WordPress's bundled extras and enabling the drop-in run only right after a fresh install; on an
+# existing site whose drop-in is missing, enable it by hand: docker compose --profile tools run --rm wpcli wp redis enable
+# Installing (and the fresh-site clean-up below) needs TG_BOOTSTRAP=1. Without it, WordPress must answer that it is
+# installed: a failed check (say the database briefly unreachable during a deploy) stops here instead of being
+# taken for a new site, so it can never trigger an install or the clean-up on production.
+FRESH=no
+if wp core is-installed 2>/dev/null; then
+  :
+elif [ "${TG_BOOTSTRAP:-}" != 1 ]; then
+  echo "ERROR: WordPress is not installed or the database is unreachable; nothing was changed." >&2
+  echo "For a first install run this with -e TG_BOOTSTRAP=1." >&2
+  exit 1
+else
+  FRESH=yes
   wp core install --url="$SITE_URL" --title="$SITE_TITLE" \
     --admin_user="$WP_ADMIN_USER" --admin_email="$WP_ADMIN_EMAIL" \
     --admin_password="$WP_ADMIN_PASSWORD" --skip-email
@@ -23,10 +43,12 @@ for p in woocommerce woocommerce-paypal-payments wordpress-seo redis-cache; do
     wp plugin install "$p" --activate || { sleep 5; wp plugin install "$p" --activate; }
   fi
 done
-wp plugin delete akismet hello 2>/dev/null || true
 wp theme activate tilegather
-for t in $(wp theme list --field=name --status=inactive); do wp theme delete "$t" || true; done
-wp redis enable 2>/dev/null || true
+if [ "$FRESH" = yes ]; then
+  wp plugin delete akismet hello 2>/dev/null || true
+  for t in $(wp theme list --field=name --status=inactive); do wp theme delete "$t" || true; done
+  wp redis enable 2>/dev/null || true
+fi
 
 # --- Core settings ---
 opt blogdescription "$SITE_TAGLINE"

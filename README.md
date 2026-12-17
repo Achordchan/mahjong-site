@@ -23,7 +23,7 @@ Markets: United States and Canada, free shipping with duties included, PayPal ch
 ```sh
 cp .env.example .env   # set SITE_URL=http://localhost:8080 and passwords
 docker compose -f docker-compose.yml -f docker-compose.local.yml up -d
-docker compose -f docker-compose.yml -f docker-compose.local.yml --profile tools run --rm wpcli sh /scripts/setup-wordpress.sh
+docker compose -f docker-compose.yml -f docker-compose.local.yml --profile tools run --rm -e TG_BOOTSTRAP=1 wpcli sh /scripts/setup-wordpress.sh
 ```
 
 ## URLs
